@@ -1446,12 +1446,14 @@ function setAuthMode(mode) {
   clearAlert();
   $$('.fld').forEach(f => f.classList.remove('bad'));
 }
-  window.history.replaceState({}, document.title, window.location.pathname);
 async function showApp() {
+  window.history.replaceState({}, document.title, window.location.pathname);
   // =======================================================
   // 1. CHECK IF RETURNING FROM YOCO PAYMENT (The Waiting Room)
   // =======================================================
   // 2. ASK THE DATABASE DIRECTLY
+  const urlParams = new URLSearchParams(window.location.search);
+  
   const { data: member, error } = await supabase
     .from('workspace_members')
     .select('is_paid, status')
