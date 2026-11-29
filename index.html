@@ -1447,6 +1447,7 @@ function setAuthMode(mode) {
   $$('.fld').forEach(f => f.classList.remove('bad'));
 }
 async function showApp() {
+  window.history.replaceState({}, document.title, window.location.pathname);
   // =======================================================
   // 1. CHECK IF RETURNING FROM YOCO PAYMENT (The Waiting Room)
   // =======================================================
