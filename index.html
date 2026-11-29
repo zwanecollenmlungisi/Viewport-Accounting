@@ -4081,10 +4081,21 @@ function init() {
       // ⚠️ PASTE YOUR GOOGLE APPS SCRIPT URL BELOW
       const GAS_URL = 'https://script.google.com/macros/s/AKfycby-QXu_DLA3gwZHEaywSde1i_X5vRI0DYYIupmzRdOtbogFn_MZ8zjQqa0PZVcxMBAc/exec'; 
 
-      const response = await fetch(GAS_URL, {
-        method: 'POST',
-        body: JSON.stringify(templateParams)
-      });
+    const templateParams = {
+      api_key: "YOUR_MADE_UP_SECRET_KEY", // <--- MUST MATCH YOUR GOOGLE SCRIPT
+      to_email: email,
+      inviter_name: currentUser.name || currentUser.email,
+      company_name: state.company.name || 'Viewport Accounting',
+      invite_link: window.location.origin
+};
+
+  const response = await fetch(GAS_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'text/plain', // <--- THIS IS THE CRITICAL FIX
+    },
+    body: JSON.stringify(templateParams)
+  });
 
       const result = await response.json();
       if (result.result !== 'success') {
