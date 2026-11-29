@@ -1520,7 +1520,7 @@ async function showApp() {
 
   const { data: invite } = await supabase
     .from('workspace_members')
-    .select('owner_id')
+    .select('user_id')
     .eq('member_id', currentUser.id)
     .eq('status', 'active')
     .maybeSingle();
