@@ -4072,22 +4072,16 @@ function init() {
 
       // 2. Send Email via Google Apps Script
       const templateParams = {
+        api_key: "viewport_secret_key_99x8f7g6h5t5",
         to_email: email,
         inviter_name: currentUser.name || currentUser.email,
-        company_name: state.company.name || 'Viewport Accounting',
+        company_name: state.company.name || 'Viewport Accounting Tool',
         invite_link: window.location.origin
       };
 
       // ⚠️ PASTE YOUR GOOGLE APPS SCRIPT URL BELOW
       const GAS_URL = 'https://script.google.com/macros/s/AKfycby-QXu_DLA3gwZHEaywSde1i_X5vRI0DYYIupmzRdOtbogFn_MZ8zjQqa0PZVcxMBAc/exec'; 
 
-    const templateParams = {
-      api_key: "viewport_secret_key_99x8f7g6h5t5", // <--- MUST MATCH YOUR GOOGLE SCRIPT
-      to_email: email,
-      inviter_name: currentUser.name || currentUser.email,
-      company_name: state.company.name || 'Viewport Accounting',
-      invite_link: window.location.origin
-};
 
   const response = await fetch(GAS_URL, {
     method: 'POST',
