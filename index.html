@@ -1451,19 +1451,29 @@ async function showApp() {
   // =======================================================
   // 1. CHECK IF RETURNING FROM YOCO PAYMENT (The Waiting Room)
   // =======================================================
-  const urlParams = new URLSearchParams(window.location.search);
-  if (urlParams.get('payment') === 'success') {
+  // 2. ASK THE DATABASE DIRECTLY
+  const { data: member, error } = await supabase
+    .from('workspace_members')
+    .select('is_paid, status')
+    .eq('owner_id', currentUser.id) // Checks the row you fixed in the Table Editor
+    .maybeSingle();
+
+  // 3. DECIDE WHERE TO GO
+  if (member && (member.is_paid === true || member.status === 'active')) {
+    // They paid! Show Dashboard.
+    $('#boot').style.display = 'none';
+    $('#site').style.display = 'none';
+    $('#payment-screen').style.display = 'none';
+    $('#app').style.display = 'block'; 
+    bootApp();
+    return; // Stop executing further code
+  } 
+
+  // 4. IF NOT PAID, SHOW PAYWALL
+  $('#app').style.display = 'none';
   $('#boot').style.display = 'none';
   $('#site').style.display = 'none';
-  $('#app').style.display = 'none';
-  $('#payment-screen').style.display = 'flex';
-  $('#payment-screen').innerHTML = `
-    <div style="text-align:center; padding: 40px;">
-      <div class="spinner" style="width:40px; height:40px; border:4px solid #e2e8f0; border-top-color:#007a4d; border-radius:50%; margin:0 auto 20px; animation: spin 1s linear infinite;"></div>
-      <h2 style="color: #0f172a; margin-bottom:10px;">Confirming Payment...</h2>
-      <p style="color:#64748b;">Please wait while we verify your transaction with Yoco.</p>
-    </div>
-  `;
+  $('#payment-screen').style.display = 'flex'; 
   
 // ==========================================
   // 1. VERIFY YOCO PAYMENT
