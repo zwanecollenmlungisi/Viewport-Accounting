@@ -1446,20 +1446,19 @@ function setAuthMode(mode) {
   clearAlert();
   $$('.fld').forEach(f => f.classList.remove('bad'));
 }
-async function showApp() { // <--- THIS 'async' MUST BE HERE
-
-  // 1. Clean URL
+async function showApp() {
+  // 1. Clean URL to stop the payment loop on refresh
   if (window.location.search.includes('payment=success')) {
     window.history.replaceState({}, document.title, window.location.pathname);
   }
 
-  // 2. Check Invite
+  // 2. Check if returning from an invite link
   const urlParams = new URLSearchParams(window.location.search);
   const inviteEmail = urlParams.get('invite');
 
   if (inviteEmail && currentUser && currentUser.email === inviteEmail) {
     try {
-      // THIS AWAIT IS INSIDE THE ASYNC FUNCTION
+      // Link the invited user to the workspace
       const { error } = await supabase
         .from('workspace_members')
         .update({ user_id: currentUser.id, status: 'active' })
@@ -1475,97 +1474,72 @@ async function showApp() { // <--- THIS 'async' MUST BE HERE
     }
   }
 
-  // 3. Check Payment Status
-  // THIS AWAIT IS ALSO INSIDE THE ASYNC FUNCTION
+  // 3. Fetch the user's membership record from the database
   const { data: member, error } = await supabase
     .from('workspace_members')
-    .select('is_paid, status')
+    .select('*')
     .eq('user_id', currentUser.id) 
     .maybeSingle();
     
-  // 4. Decide where to go
-  if (member && (member.is_paid === true || member.status === 'active')) {
+  // 4. Determine if they are allowed in
+  // An owner has is_paid: true. A member has is_paid: true (set when the owner invited them).
+  const hasAccess = member && (member.is_paid === true || member.status === 'active');
+
+  if (hasAccess) {
+    // Determine the active workspace ID (if they are a member, they use the owner's ID)
+    activeWorkspaceId = member.owner_id; 
+
+    // Show Dashboard
     $('#boot').style.display = 'none';
     $('#site').style.display = 'none';
     $('#payment-screen').style.display = 'none';
     $('#app').style.display = 'block'; 
-    bootApp();
-    return; 
-  } 
+    
+    // Load the actual financial data for this workspace
+    initWorkspace(); 
+    
+    // Fetch profile and load data
+    const workspaceProfile = await fetchProfile(activeWorkspaceId);
+    if (workspaceProfile) {
+      currentUser.profile = workspaceProfile;
+    }
+    
+    updateUserChip();
+    loadStateAndRender(); // Call the function that actually loads the data
 
-  // 5. If not paid, show Paywall
-  $('#app').style.display = 'none';
-  $('#boot').style.display = 'none';
-  $('#site').style.display = 'none';
-  $('#payment-screen').style.display = 'flex'; 
-
-  // =======================================================
-  // 2. NORMAL LOGIN FLOW (Checking roles and paywall)
-  // =======================================================
-  $('#boot').style.display = 'none';
-  $('#site').style.display = 'none';
-  $('#app').style.display = 'none';
-
-  const { data: invite } = await supabase
-    .from('workspace_members')
-    .select('user_id')
-    .eq('member_id', currentUser.id)
-    .eq('status', 'active')
-    .maybeSingle();
-
-  let isOwner = true;
-  activeWorkspaceId = currentUser.id;
-
-  if (invite && invite.owner_id !== currentUser.id) {
-    isOwner = false;
-    activeWorkspaceId = invite.owner_id;
+  } else {
+    // Show Paywall
+    $('#app').style.display = 'none';
+    $('#boot').style.display = 'none';
+    $('#site').style.display = 'none';
+    $('#payment-screen').style.display = 'flex'; 
   }
-
-  let workspaceProfile = await fetchProfile(activeWorkspaceId);
-  
-  if (!workspaceProfile) {
-    workspaceProfile = { payment_status: 'pending', subscription_end: null, company_name: 'New Organization' };
-  }
-  currentUser.profile = workspaceProfile;
-
-  const subEnd = workspaceProfile.subscription_end ? parseISO(workspaceProfile.subscription_end) : null;
-  const today = parseISO(todayISO());
-  const isPaid = workspaceProfile.payment_status === 'paid' && subEnd && subEnd >= today;
-  console.log("PAYWALL CHECK:", { isOwner, status: workspaceProfile.payment_status, subEnd, isPaid });
-
-  // Enforce the Paywall
-  if (!isPaid && isOwner) {
-    // Owner hasn't paid: Show lock screen
-    $('#payment-screen').style.display = 'flex';
-    return;
-  } else if (!isPaid && !isOwner) {
-    // Collaborator trying to access an unpaid workspace
-    alert('Access denied. The workspace owner has not paid for a subscription.');
-    logout();
-    return;
-  }
-
-  // 3. Success - Load the app
-  $('#payment-screen').style.display = 'none';
-  $('#app').style.display = 'block';
-  updateUserChip();
-  
-  ['#formIncome', '#formExpense', '#formAsset'].forEach(sel => {
-    const f = $(sel); if (f && f.date) f.date.value = todayISO();
-  });
-  
-  bootApp();
 }
+
+// Helper function to load state and render (added for clean code)
+async function loadStateAndRender() {
+  const loadedState = await loadState();
+  if (loadedState) {
+    state = loadedState;
+  } else {
+    state = emptyState();
+    state.company.name = currentUser.profile?.company_name || 'My Organization';
+  }
+  render();
+}
+
 function updateUserChip() {
   if (!currentUser) return;
   $('#userName').textContent = currentUser.name || currentUser.email || 'User';
   $('#userAvatar').textContent = initials(currentUser.name || currentUser.email);
 }
+
 function clearAlert() {
   const a = $('#authAlert');
   a.classList.remove('show', 'ok');
   $('#authAlertText').textContent = '';
 }
+
 function alertAuth(msg, ok) {
   const a = $('#authAlert');
   a.classList.add('show');
@@ -1573,6 +1547,7 @@ function alertAuth(msg, ok) {
   $('#authAlertIcon').textContent = ok ? '✓' : '⚠️';
   $('#authAlertText').textContent = msg;
 }
+
 function markBad(id, bad) {
   const f = document.getElementById(id);
   if (f) f.classList.toggle('bad', !!bad);
@@ -1596,6 +1571,7 @@ function profileToCompany(p) {
     deferredTax: num(p.deferred_tax)
   };
 }
+
 function profileToSubscription(p) {
   if (!p || !p.subscription_end) return null;
   return {
@@ -1605,6 +1581,7 @@ function profileToSubscription(p) {
     renewals: Array.isArray(p.subscription_renewals) ? p.subscription_renewals : []
   };
 }
+
 function profileToCurrentUser(authUser, profile) {
   return {
     id: authUser.id, email: authUser.email,
@@ -1612,6 +1589,7 @@ function profileToCurrentUser(authUser, profile) {
     profile: profile || {}, subscription: profileToSubscription(profile)
   };
 }
+
 async function fetchProfile(userId) {
   const { data, error } = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle();
   if (error) { console.error('fetchProfile', error); return null; }
@@ -1664,20 +1642,9 @@ async function doSignup(e) {
       return alertAuth(error.message);
     }
     if (!data.user) return alertAuth('Signup failed — please try again.');
-    if (!data.session) {
-      f.reset();
-      return alertAuth('Check your email to confirm your account, then log in. Tip: disable email confirmation in Supabase for a smoother demo.', true);
-    }
-
-    const start = todayISO();
-    const end = addMonths(start, PLAN_MONTHS);
-    const reference = 'BZA-' + Date.now().toString(36).toUpperCase();
-
-    await supabase.from('profiles').update({
-      subscription_start: start, subscription_end: end,
-      subscription_amount: PLAN_PRICE, subscription_reference: reference,
-      subscription_renewals: [], payment_status: 'paid'
-    }).eq('id', data.user.id);
+    
+    // SECURITY FIX: Removed the code that auto-granted 'paid' status here.
+    // The user will now correctly be sent to the paywall until Yoco Webhook verifies payment.
 
     if (sample) {
       const seed = seedState();
@@ -1752,25 +1719,19 @@ async function redirectToYoco(event) {
   btn.disabled = true;
 
   try {
-    // 1. Get the user's secure session
     const { data: { session }, error: sessionError } = await supabase.auth.getSession();
-    
-    if (sessionError || !session) {
-      throw new Error("You must be logged in to pay.");
-    }
+    if (sessionError || !session) throw new Error("You must be logged in to pay.");
 
-    // 2. Call your new secure Edge Function
     const response = await fetch('https://maqcalckhcancgbwqzhh.supabase.co/functions/v1/yoco-create-checkout', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${session.access_token}` // Passes the user ID to the backend!
+        'Authorization': `Bearer ${session.access_token}` 
       }
     });
 
     const result = await response.json();
 
-    // 3. Redirect to the secure Yoco link generated by the backend
     if (response.ok && result.redirectUrl) {
       window.location.href = result.redirectUrl;
     } else {
@@ -1780,8 +1741,6 @@ async function redirectToYoco(event) {
   } catch (error) {
     console.error("Payment Error:", error);
     alert("Error starting payment: " + error.message);
-    
-    // Reset the button if it fails
     btn.textContent = origText;
     btn.disabled = false;
   }
@@ -1789,38 +1748,26 @@ async function redirectToYoco(event) {
   
 async function logout() {
   try {
-    // 1. Clear local UI IMMEDIATELY (Hides the app)
     if (realtimeChannel) supabase.removeChannel(realtimeChannel);
-    currentUser = null; 
-    state = null; 
-    booted = false; 
-    activeWorkspaceId = null;
-    clearTimeout(saveTimer); 
-    clearTimeout(profileSaveTimer);
+    currentUser = null; state = null; booted = false; activeWorkspaceId = null;
+    clearTimeout(saveTimer); clearTimeout(profileSaveTimer);
 
     ['#formIncome', '#formExpense', '#formAsset'].forEach(sel => {
-      const f = document.querySelector(sel); 
-      if (f) f.reset();
+      const f = document.querySelector(sel); if (f) f.reset();
     });
     
     document.querySelectorAll('.fld').forEach(f => f.classList.remove('bad'));
-    
-    // Assuming you have these functions defined elsewhere
     if (typeof clearAlert === 'function') clearAlert();
     if (typeof showLanding === 'function') showLanding();
 
-    // 2. Tell Supabase to clear the session
     await supabase.auth.signOut();
-
-    // 3. FORCE A HARD RELOAD (This guarantees everything is wiped)
     window.location.reload();
-
   } catch (error) {
     console.error("Logout failed:", error.message);
     alert("Failed to log out. Please refresh the page manually.");
-                                                                                   
   }
 }
+
 supabase.auth.onAuthStateChange((event, session) => {
   setTimeout(async () => {
     if (event === 'SIGNED_OUT' || !session || !session.user) {
@@ -1839,24 +1786,7 @@ setTimeout(() => {
   if (boot && site && boot.style.display !== 'none' && site.style.display === 'none') showLanding();
 }, 3000);
 
-async function checkPendingInvites() {
-  if (!currentUser) return;
-  const { data: invites } = await supabase
-    .from('workspace_members').select('id').eq('member_email', currentUser.email).eq('status', 'pending');
-  if (invites && invites.length > 0) {
-    await supabase.from('workspace_members').update({ status: 'active', member_id: currentUser.id }).eq('member_email', currentUser.email);
-    alert('You have been added to a new workspace!');
-  }
-}
-
 async function initWorkspace() {
-  const { data: invite } = await supabase
-    .from('workspace_members').select('owner_id').eq('member_id', currentUser.id).eq('status', 'active').maybeSingle();
-
-  activeWorkspaceId = invite ? invite.owner_id : currentUser.id;
-  const ownerProfile = await fetchProfile(activeWorkspaceId);
-  currentUser.profile = ownerProfile; 
-
   if (realtimeChannel) supabase.removeChannel(realtimeChannel);
   
   realtimeChannel = supabase.channel('workspace-sync')
