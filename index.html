@@ -1452,72 +1452,60 @@ async function showApp() {
     window.history.replaceState({}, document.title, window.location.pathname);
   }
 
-  // 2. Check if returning from an invite link
-  const urlParams = new URLSearchParams(window.location.search);
-  const inviteEmail = urlParams.get('invite');
+  $('#boot').style.display = 'none';
+  $('#site').style.display = 'none';
+  $('#app').style.display = 'none';
+  $('#payment-screen').style.display = 'none';
 
-  if (inviteEmail && currentUser && currentUser.email === inviteEmail) {
-    try {
-      // Link the invited user to the workspace
-      const { error } = await supabase
-        .from('workspace_members')
-        .update({ user_id: currentUser.id, status: 'active' })
-        .eq('member_email', inviteEmail)
-        .is('user_id', null); 
+  // 2. Determine if User is Owner or Collaborator
+  let isOwner = true;
+  activeWorkspaceId = currentUser.id;
 
-      if (!error) {
-        window.history.replaceState({}, document.title, window.location.pathname);
-        alert("Welcome to the team! You have successfully joined the workspace.");
-      }
-    } catch (err) {
-      console.error("Failed to accept invite:", err);
-    }
-  }
-
-  // 3. Fetch the user's membership record from the database
-  const { data: member, error } = await supabase
+  const { data: invite } = await supabase
     .from('workspace_members')
-    .select('*')
-    .eq('user_id', currentUser.id) 
+    .select('owner_id')
+    .eq('member_id', currentUser.id) // Fixed from user_id to member_id
+    .eq('status', 'active')
     .maybeSingle();
-    
-  // 4. Determine if they are allowed in
-  // An owner has is_paid: true. A member has is_paid: true (set when the owner invited them).
-  const hasAccess = member && (member.is_paid === true || member.status === 'active');
 
-  if (hasAccess) {
-    // Determine the active workspace ID (if they are a member, they use the owner's ID)
-    activeWorkspaceId = member.owner_id; 
-
-    // Show Dashboard
-    $('#boot').style.display = 'none';
-    $('#site').style.display = 'none';
-    $('#payment-screen').style.display = 'none';
-    $('#app').style.display = 'block'; 
-    
-    // Load the actual financial data for this workspace
-    initWorkspace(); 
-    
-    // Fetch profile and load data
-    const workspaceProfile = await fetchProfile(activeWorkspaceId);
-    if (workspaceProfile) {
-      currentUser.profile = workspaceProfile;
-    }
-    
-    updateUserChip();
-    loadStateAndRender(); // Call the function that actually loads the data
-
-  } else {
-    // Show Paywall
-    $('#app').style.display = 'none';
-    $('#boot').style.display = 'none';
-    $('#site').style.display = 'none';
-    $('#payment-screen').style.display = 'flex'; 
+  if (invite && invite.owner_id !== currentUser.id) {
+    isOwner = false;
+    activeWorkspaceId = invite.owner_id;
   }
-}
 
-// Helper function to load state and render (added for clean code)
-async function loadStateAndRender() {
+  // 3. Fetch the workspace profile
+  let workspaceProfile = await fetchProfile(activeWorkspaceId);
+  if (!workspaceProfile) {
+    workspaceProfile = { payment_status: 'pending', subscription_end: null, company_name: 'New Organization' };
+  }
+  currentUser.profile = workspaceProfile;
+
+  // 4. Check Payment Status
+  const subEnd = workspaceProfile.subscription_end ? parseISO(workspaceProfile.subscription_end) : null;
+  const today = parseISO(todayISO());
+  const isPaid = workspaceProfile.payment_status === 'paid' && subEnd && subEnd >= today;
+
+  console.log("PAYWALL CHECK:", { isOwner, status: workspaceProfile.payment_status, isPaid });
+
+  // 5. Enforce Paywall
+  if (!isPaid && isOwner) {
+    $('#payment-screen').style.display = 'flex';
+    return;
+  } else if (!isPaid && !isOwner) {
+    alert('Access denied. The workspace owner has not paid for a subscription.');
+    logout();
+    return;
+  }
+
+  // 6. Success - Show Dashboard
+  $('#app').style.display = 'block';
+  updateUserChip();
+  
+  ['#formIncome', '#formExpense', '#formAsset'].forEach(sel => {
+    const f = $(sel); if (f && f.date) f.date.value = todayISO();
+  });
+  
+  await initWorkspace(); // Make sure to await this
   const loadedState = await loadState();
   if (loadedState) {
     state = loadedState;
@@ -1711,7 +1699,6 @@ async function doLogin(e) {
     btn.disabled = false; btn.textContent = orig;
   }
 }
-
 async function redirectToYoco(event) {
   const btn = event.target;
   const origText = btn.textContent;
@@ -1719,15 +1706,13 @@ async function redirectToYoco(event) {
   btn.disabled = true;
 
   try {
-    const { data: { session }, error: sessionError } = await supabase.auth.getSession();
-    if (sessionError || !session) throw new Error("You must be logged in to pay.");
-
+    // We pass the userId in the body because the Edge function expects it
     const response = await fetch('https://maqcalckhcancgbwqzhh.supabase.co/functions/v1/yoco-create-checkout', {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${session.access_token}` 
-      }
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ userId: currentUser.id }) 
     });
 
     const result = await response.json();
@@ -1875,7 +1860,8 @@ async function pushProfileToSupabase() {
     acc_name: co.accName, acc_firm: co.accFirm, acc_body: co.accBody,
     acc_number: co.accNumber, acc_report_type: co.accReportType, acc_opinion: co.accOpinion,
     lock_date: co.lockDate || null,
-    opening_cash: num(co.openingCash), bank_balance: num(co.bankBalance), opening_retained_earnings: num(co.openingRetainedEarnings),
+    opening_cash: num(co.openingCash), bank_balance: num(co.bankBalance), 
+    opening_retained_earnings: num(co.openingRetainedEarnings),
     inventory: num(co.inventory), trade_receivables: num(co.tradeReceivables),
     trade_payables: num(co.tradePayables), long_term_loans: num(co.longTermLoans),
     other_non_current_assets: num(co.otherNonCurrentAssets), deferred_tax: num(co.deferredTax)
@@ -4150,6 +4136,13 @@ window.sendPasswordReset = async function() {
   if (error) return alert('Error sending reset email: ' + error.message);
   alert('Password reset link sent to ' + currentUser.email);
 }; 
+  
+window.addEventListener('beforeunload', () => {
+  if (currentUser && state) {
+    pushStateToSupabase();
+    pushProfileToSupabase(); 
+  }
+});
 </script>
 </body>
 </html>
