@@ -1,0 +1,34 @@
+viewport-accounting/
+├── index.html                  ← markup only (no <style>, one <script type="module">)
+├── css/
+│   ├── base.css                ← reset, buttons, inputs, utilities (.hidden, .muted…)
+│   ├── landing.css             ← nav, hero, trust, features, steps, sa, plan, cta, footer, mock
+│   ├── auth.css                ← #auth, .auth-card, .fld, .chk, .plan-summary, .pw-wrap
+│   ├── app.css                 ← topbar, tabs, cards, kpis, tables, .sheet, .seg, charts, stmt, print-root
+│   └── print.css               ← @media print block
+└── js/
+    ├── config.js               ← Supabase client, constants (PLAN_PRICE, REMEMBER_KEY)
+    ├── utils.js                ← $, $$, uid, num, esc, dates, niceCeil, groupSum…
+    ├── format.js               ← money, money0, shortNum, fmtDate, grp  (needs state.currency)
+    ├── tax.js                  ← saSbcTax, saSbcBands, calcAnnualPaye, calcPayroll
+    ├── state.js                ← state shape, emptyState, seedState, load/save, realtime
+    ├── auth.js                 ← doLogin, doSignup, logout, showAuth, showLanding, updateUserChip
+    ├── charts.js               ← barChart, lineChart, donutChart (SVG builders)
+    ├── print.js                ← printReport, printPayslips, printVAT201, printIRP6
+    ├── render.js               ← central render() dispatcher + period helpers
+    ├── app.js                  ← bootstrap: auth listener, tab wiring, startApp()
+    └── views/
+        ├── dashboard.js
+        ├── tracking.js
+        ├── income.js
+        ├── expenses.js
+        ├── invoicing.js        ← invoices + quotes + bills
+        ├── products.js
+        ├── payroll.js
+        ├── assets.js
+        ├── import.js
+        ├── registers.js
+        ├── reports.js
+        ├── taxview.js
+        ├── settings.js
+        └── profile.js

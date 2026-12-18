@@ -1,0 +1,122 @@
+/* ============================================================
+   print.css — Everything scoped to @media print
+   Covers: A4 report pack, VAT201 / EMP201 / IRP6 / UIF / ROE
+   sheets, filing receipts, filing register.
+   ============================================================ */
+
+@media print {
+  #site, #app, #boot { display: none !important; }
+  #print-root { display: block !important; }
+  body { background: #fff; }
+
+  @page { size: A4; margin: 14mm; }
+
+  /* ---- Document base ---- */
+  .print-doc {
+    font: 11.5px/1.5 system-ui, 'Segoe UI', Arial, sans-serif;
+    color: #000;
+  }
+
+  /* ---- Page header (company + metadata) ---- */
+  .print-doc .ph {
+    display: flex;
+    justify-content: space-between;
+    gap: 24px;
+    border-bottom: 3px solid #0f172a;
+    padding-bottom: 12px;
+    margin-bottom: 18px;
+  }
+  .print-doc .ph h1 {
+    margin: 0 0 4px;
+    font-size: 20px;
+    letter-spacing: -.02em;
+  }
+  .print-doc .ph .meta {
+    text-align: right;
+    font-size: 11px;
+    line-height: 1.65;
+    white-space: nowrap;
+  }
+  .print-doc .doc-title {
+    font-size: 13px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: .1em;
+    margin-bottom: 5px;
+  }
+
+  /* ---- Section headings ---- */
+  .print-doc h2 {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: .1em;
+    border-bottom: 1px solid #000;
+    padding-bottom: 4px;
+    margin: 20px 0 10px;
+  }
+  .print-doc h3 {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: .08em;
+    margin: 14px 0 6px;
+    color: #333;
+  }
+
+  /* ---- Avoid awkward page breaks ---- */
+  .print-doc .section { break-inside: avoid; }
+
+  /* ---- Summary KPI strip ---- */
+  .print-doc .summary {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+    margin-bottom: 6px;
+  }
+  .print-doc .summary div {
+    border: 1px solid #999;
+    border-radius: 5px;
+    padding: 8px 10px;
+  }
+  .print-doc .summary b {
+    display: block;
+    font-size: 15px;
+    margin-top: 2px;
+  }
+
+  /* ---- Tables ---- */
+  .print-doc table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11px;
+  }
+  .print-doc th, .print-doc td {
+    padding: 4px 5px;
+    border-bottom: 1px solid #ddd;
+    text-align: left;
+  }
+  .print-doc th {
+    border-bottom: 1.5px solid #000;
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: .06em;
+  }
+  .print-doc td.r, .print-doc th.r { text-align: right; }
+  .print-doc .tot td { font-weight: 700; border-top: 1px solid #000; }
+
+  /* ---- Footers ---- */
+  .print-doc .foot {
+    margin-top: 22px;
+    border-top: 1px solid #999;
+    padding-top: 8px;
+    font-size: 9.5px;
+    color: #555;
+  }
+  .print-doc .basis {
+    font-size: 10px;
+    color: #333;
+    border: 1px solid #bbb;
+    border-radius: 5px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+  }
+}

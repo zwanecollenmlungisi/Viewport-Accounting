@@ -1,0 +1,95 @@
+/* ============================================================
+   base.css — Reset, typography, form controls, buttons, utilities
+   Loaded on every page (landing, auth, app).
+   ============================================================ */
+
+/* Reset & document */
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+html, body { margin: 0; }
+body {
+  font: 14px/1.45 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  background: #f1f5f9;
+  color: #0f172a;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Form controls */
+input, select, button, textarea { font: inherit; }
+input, select, textarea {
+  padding: 7px 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  color: inherit;
+  min-width: 0;
+}
+input:disabled, select:disabled, textarea:disabled {
+  background: #f1f5f9;
+  color: #94a3b8;
+  cursor: not-allowed;
+}
+input:focus, select:focus, textarea:focus {
+  outline: 2px solid #bfdbfe;
+  outline-offset: 1px;
+  border-color: #93c5fd;
+}
+
+/* Links */
+a { color: #007a4d; }
+
+/* Utilities */
+.hidden { display: none !important; }
+
+/* Buttons */
+.btn {
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  padding: 8px 14px;
+  border-radius: 9px;
+  cursor: pointer;
+  color: #0f172a;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  text-decoration: none;
+  transition: .15s;
+}
+.btn:hover { background: #f8fafc; }
+.btn.primary { background: #007a4d; border-color: #007a4d; color: #fff; font-weight: 600; }
+.btn.primary:hover { background: #00663f; border-color: #00663f; }
+.btn.ghost { background: transparent; border-color: transparent; color: #334155; }
+.btn.ghost:hover { background: #f1f5f9; }
+.btn.outline { background: #fff; border-color: #cbd5e1; }
+.btn.outline:hover { border-color: #94a3b8; background: #f8fafc; }
+.btn.sm { padding: 6px 11px; font-size: 13px; }
+.btn.lg { padding: 12px 22px; font-size: 15px; border-radius: 11px; }
+.btn.danger { color: #b91c1c; border-color: #fecaca; }
+.btn.danger:hover { background: #fef2f2; }
+.btn.block { width: 100%; }
+.btn:disabled { opacity: .55; cursor: not-allowed; }
+
+/* Boot spinner (shown on startup while modules load) */
+#boot {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(255,255,255,.92);
+  display: grid;
+  place-items: center;
+  font-family: system-ui;
+  color: #475569;
+  font-size: 14px;
+}
+#boot .spin {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 3px solid #e2e8f0;
+  border-top-color: #007a4d;
+  animation: spin 1s linear infinite;
+  margin: 0 auto 12px;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
