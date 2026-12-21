@@ -1,6 +1,6 @@
 /* =====================================================================
-   Viewport Accounting Tool — Complete Self-Contained Application
-   Works via Live Server (http://) and direct file:// opening
+   Viewport Accounting Tool — Complete Self-Contained Application (FIXED)
+   Works via GitHub Pages, Live Server (http://) and direct file://
    ===================================================================== */
 (function () {
   'use strict';
@@ -12,13 +12,12 @@
   const REMEMBER_KEY = 'sbz-remember';
   const NB = '\u00A0';
 
-     // Google Apps Script Web App URL (from Deploy → Manage deployments → Web app URL)
+  // Google Apps Script Web App URL for invite emails
   const INVITE_MAIL_ENDPOINT = 'https://script.google.com/macros/s/AKfycbwMtKCdlYLyQWoZ416BYoc6eVRxCLSqFtMLcxEvyimDbPxoFMGAUsKiVmmzYFyMDOfndw/exec';
 
   // Current site base URL (works on viewportaccounting.co.za, github.io subpaths, and localhost)
   const APP_URL = window.location.origin + window.location.pathname.replace(/[^/]*$/, '');
 
-  // Role definitions used by the invite form & email template
   const ROLE_LABELS = {
     accountant: 'Accountant / Tax Practitioner',
     bookkeeper: 'Bookkeeper',
@@ -54,6 +53,8 @@
       'Export data to CSV or print A4 report packs'
     ]
   };
+
+  /* -------------------- UTILITIES -------------------- */
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const uid = () => Math.random().toString(36).slice(2, 9);
@@ -119,614 +120,18 @@
     return 1 + Math.round((t - ft) / (7 * 864e5));
   }
 
-     /* -------------------- TEAM & INVITE FLOW -------------------- */
-  async function renderTeamTable() {
-    const tbody = document.querySelector('#tblTeam tbody');
-    if (!tbody) return;
-    const sb = await getSupabase();
-    if (!sb) { tbody.innerHTML = '<tr><td colspan="6" class="empty">Supabase not connected.</td></tr>'; return; }
-
-    const { data: { user } } = await sb.auth.getUser();
-    if (!user) { tbody.innerHTML = '<tr><td colspan="6" class="empty">Log in with Supabase to manage team.</td></tr>'; return; }
-
-    const { data: members, error } = await sb.from('workspace_members')
-      .select('*')
-      .eq('owner_id', user.id)
-      .order('created_at', { ascending: false });
-
-    if (error) {
-      tbody.innerHTML = `<tr><td colspan="6" class="empty">Could not load team: ${esc(error.message)}</td></tr>`;
-      return;
-    }
-
-    // Count contributions per actor from audit_logs
-    const { data: logs } = await sb.from('audit_logs')
-      .select('actor_id, actor_email, action')
-      .eq('workspace_id', user.id);
-
-    const counts = new Map();
-    (logs || []).forEach(l => {
-      if (l.action === 'member_login' || l.action === 'member_accepted') return;
-      const key = (l.actor_id || l.actor_email || '').toLowerCase();
-      if (key) counts.set(key, (counts.get(key) || 0) + 1);
-    });
-
-    tbody.innerHTML = (members || []).length
-      ? members.map(m => {
-          const isOnline = m.last_active_at && (Date.now() - new Date(m.last_active_at).getTime()) < 5 * 60 * 1000;
-          const statusLabel = m.status === 'active'
-            ? (isOnline ? 'active · online' : 'active')
-            : m.status;
-          const loginText = m.last_login_at ? fmtDate(m.last_login_at.slice(0, 10)) + ' ' + new Date(m.last_login_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : 'Never';
-          const contribCount = counts.get((m.member_id || m.member_email || '').toLowerCase()) || 0;
-          return `<tr>
-            <td>${esc(m.member_email)}</td>
-            <td><span class="pill">${esc(statusLabel)}</span></td>
-            <td>${esc(ROLE_LABELS[m.role] || m.role || 'Team Member')}</td>
-            <td>${esc(loginText)}</td>
-            <td>${contribCount} action(s)</td>
-            <td><button class="icon" data-member-del="${m.id}">✕</button></td>
-          </tr>`;
-        }).join('')
-      : '<tr><td colspan="6" class="empty">No invitations yet.</td></tr>';
-  }
-
-  async function handleInviteSubmit(e) {
-    e.preventDefault();
-    const form = e.target;
-    const fd = new FormData(form);
-    const email = (fd.get('email') || '').trim().toLowerCase();
-    const role = fd.get('role') || 'editor';
-    const personalNote = (fd.get('note') || '').trim();
-
-    if (!validEmail(email)) return alert('Enter a valid email address.');
-
-    const sb = await getSupabase();
-    if (!sb) return alert('Supabase is not connected.');
-
-    const { data: { user } } = await sb.auth.getUser();
-    if (!user) return alert('Log in with a Supabase account to invite.');
-
-    if (email === (user.email || '').toLowerCase()) return alert('You cannot invite yourself.');
-
-    // 1. Save the invite in Supabase
-    const { error } = await sb.from('workspace_members').insert({
-      owner_id: user.id,
-      member_email: email,
-      status: 'pending',
-      role
-    });
-    if (error) {
-      if (error.code === '23505') return alert('That email has already been invited.');
-      return alert('Invite failed: ' + error.message);
-    }
-
-    // 2. Send the invitation email via Google Apps Script
-    if (!INVITE_MAIL_ENDPOINT || INVITE_MAIL_ENDPOINT.includes('PASTE_YOUR')) {
-      console.warn('INVITE_MAIL_ENDPOINT is not configured — invite saved without email.');
-      form.reset();
-      await renderTeamTable();
-      return alert(`Invite saved for ${email}, but email is not configured yet. Add your Google Apps Script URL at the top of js/app.js.`);
-    }
-
-    const inviterName = currentUser?.name || user.email || 'Someone';
-    const inviterEmail = user.email || '';
-    const companyName = state?.company?.name || 'the workspace';
-    const roleLabel = ROLE_LABELS[role] || role;
-    const capabilities = ROLE_CAPABILITIES[role] || ROLE_CAPABILITIES.editor;
-
-    const html = buildInviteEmail({
-      inviterName, inviterEmail, companyName, roleLabel,
-      capabilities, invitedEmail: email, personalNote
-    });
-    const text = `${inviterName} (${inviterEmail}) invited you to collaborate on ${companyName} as ${roleLabel}. Open ${APP_URL} and sign in with Google as ${email} to accept.`;
-
-    try {
-      await fetch(INVITE_MAIL_ENDPOINT, {
-        method: 'POST',
-        mode: 'no-cors', // required because Apps Script doesn't send CORS headers
-        headers: { 'Content-Type': 'text/plain' }, // avoids preflight
-        body: JSON.stringify({
-          email,
-          subject: `${inviterName} invited you to ${companyName} — Viewport Accounting`,
-          html,
-          text,
-          fromName: `${inviterName} via Viewport Accounting`,
-          replyTo: inviterEmail
-        })
-      });
-    } catch (err) {
-      console.warn('Email send failed:', err);
-    }
-
-    form.reset();
-    await renderTeamTable();
-    alert(`Invitation sent to ${email}.\nThey can accept by signing in with Google as ${email} and clicking Accept in the banner.`);
-  }
-
-  async function handleMemberDelete(memberId) {
-    if (!confirm('Remove this member / cancel invite?')) return;
-    const sb = await getSupabase();
-    if (!sb) return;
-    await sb.from('workspace_members').delete().eq('id', memberId);
-    await renderTeamTable();
-  }
-  /* -------------------- ACTIVITY & PRESENCE LOGGING -------------------- */
-  function logAudit(action, details = '') {
-    recordActivity(action, details);
-  }
-
-  async function recordActivity(action, details = '') {
-    if (!state) return;
-    const wsId = state.ownerId || currentUser?.id;
-    const actor = currentUser || { id: null, name: 'User', email: '' };
-    const actorId = actor.id && actor.id !== 'local' ? actor.id : null;
-    const actorRole = state.isWorkspaceMember ? (state.memberRole || 'member') : 'owner';
-
-    state.audit = state.audit || [];
-    state.audit.unshift({
-      id: uid(),
-      ts: Date.now(),
-      user: actor.name || actor.email || 'User',
-      email: actor.email || '',
-      role: actorRole,
-      action,
-      details
-    });
-    if (state.audit.length > 300) state.audit.length = 300;
-    renderAuditTableFromState();
-
-    const sb = await getSupabase();
-    if (sb && wsId && wsId !== 'local' && actorId) {
-      try {
-        await sb.from('audit_logs').insert({
-          workspace_id: wsId,
-          actor_id: actorId,
-          actor_name: actor.name || actor.email || 'User',
-          actor_email: actor.email || '',
-          actor_role: actorRole,
-          action,
-          details
-        });
-        if (state.isWorkspaceMember) {
-          await sb.rpc('touch_member_presence', { p_workspace_id: wsId });
-        }
-      } catch (e) {
-        console.warn('audit_logs insert failed:', e);
-      }
-    }
-  }
-
-  async function trackMemberPresence() {
-    const sb = await getSupabase();
-    if (!sb || !currentUser?.id || currentUser.id === 'local') return;
-
-    try { await sb.rpc('touch_invite_presence'); } catch {}
-
-    if (state?.isWorkspaceMember && state.ownerId) {
-      try {
-        await sb.rpc('touch_member_presence', { p_workspace_id: state.ownerId });
-        await recordActivity('member_login', `${currentUser.name || currentUser.email} signed in`);
-      } catch {}
-    }
-  }
-
-  function renderAuditTableFromState() {
-    const tb = document.querySelector('#tblAuditLog tbody');
-    if (!tb) return;
-    const log = state?.audit || [];
-    tb.innerHTML = log.length
-      ? log.map(x => `<tr>
-          <td>${esc(new Date(x.ts).toLocaleString('en-GB'))}</td>
-          <td><b>${esc(x.user || '—')}</b>${x.email ? `<div class="small">${esc(x.email)}</div>` : ''}${x.role ? `<div class="small">${esc(x.role)}</div>` : ''}</td>
-          <td>${esc(x.action)}</td>
-          <td>${esc(x.details || '')}</td>
-        </tr>`).join('')
-      : '<tr><td colspan="4" class="empty">No activity yet.</td></tr>';
-  }
-
-  async function loadAuditLogs() {
-    const sb = await getSupabase();
-    const wsId = state?.ownerId;
-    if (sb && wsId && wsId !== 'local') {
-      try {
-        const { data, error } = await sb.from('audit_logs')
-          .select('*')
-          .eq('workspace_id', wsId)
-          .order('created_at', { ascending: false })
-          .limit(200);
-        if (!error && Array.isArray(data)) {
-          state.audit = data.map(r => ({
-            id: r.id,
-            ts: new Date(r.created_at).getTime(),
-            user: r.actor_name || r.actor_email || 'User',
-            email: r.actor_email || '',
-            role: r.actor_role || '',
-            action: r.action,
-            details: r.details || ''
-          }));
-          renderAuditTableFromState();
-          return;
-        }
-      } catch (e) { console.warn('audit load:', e); }
-    }
-    renderAuditTableFromState();
-  }
-
-  /* -------------------- INVITE BANNER & ACCEPT FLOW -------------------- */
-  async function renderInviteBanner() {
-    let banner = document.getElementById('inviteBanner');
-    if (!banner) {
-      const anchor = document.getElementById('planBanner');
-      if (!anchor) return;
-      anchor.insertAdjacentHTML('afterend', '<div id="inviteBanner" class="plan-banner"></div>');
-      banner = document.getElementById('inviteBanner');
-    }
-    banner.className = 'plan-banner';
-    banner.innerHTML = '';
-
-    const sb = await getSupabase();
-    if (!sb) return;
-    const { data: { user } } = await sb.auth.getUser();
-    if (!user?.email) return;
-
-    const { data: invites } = await sb.from('workspace_members')
-      .select('id, owner_id, role')
-      .eq('status', 'pending')
-      .ilike('member_email', user.email);
-
-    if (!invites || !invites.length) {
-      if (state?.isWorkspaceMember) {
-        banner.className = 'plan-banner warn show';
-        banner.innerHTML = `<div class="grow"><b>You're collaborating in ${esc(state.company.name || 'another workspace')}.</b> Edits here save to the workspace owner's books.</div>
-          <button class="btn sm" id="btnSwitchOwn">Switch to my workspace</button>`;
-        document.getElementById('btnSwitchOwn')?.addEventListener('click', switchToOwnWorkspace);
-      }
-      return;
-    }
-
-    const ownerIds = [...new Set(invites.map(i => i.owner_id))];
-    const { data: profiles } = await sb.from('profiles')
-      .select('id, company_name, full_name')
-      .in('id', ownerIds);
-    const names = new Map((profiles || []).map(p => [p.id, p.company_name || p.full_name || 'a workspace']));
-
-    banner.className = 'plan-banner warn show';
-    banner.innerHTML = invites.map(inv => `
-      <div class="grow">
-        <b>${esc(names.get(inv.owner_id) || 'A user')}</b> invited you to collaborate as <b>${esc(ROLE_LABELS[inv.role] || inv.role || 'Team Member')}</b>.
-      </div>
-      <button class="btn sm primary" data-invite-accept="${inv.id}" data-owner="${inv.owner_id}">Accept</button>
-      <button class="btn sm" data-invite-decline="${inv.id}">Decline</button>
-    `).join('<hr style="width:100%;border:none;border-top:1px solid #fde68a;margin:6px 0">');
-  }
-
-  async function handleInviteAccept(inviteId, ownerId) {
-    const sb = await getSupabase();
-    if (!sb) return;
-    const { data: { user } } = await sb.auth.getUser();
-    if (!user) return;
-
-    const nowIso = new Date().toISOString();
-    const { error } = await sb.from('workspace_members')
-      .update({
-        status: 'active',
-        member_id: user.id,
-        accepted_at: nowIso,
-        last_login_at: nowIso,
-        last_active_at: nowIso
-      })
-      .eq('id', inviteId);
-
-    if (error) { alert('Could not accept invite: ' + error.message); return; }
-
-    alert('Invite accepted. Loading the shared workspace…');
-    await loadWorkspace(user.id, ownerId);
-    if (state) {
-      state.isWorkspaceMember = true;
-      state.ownerId = ownerId;
-    }
-    await enterApp();
-    await recordActivity('member_accepted', `${currentUser?.name || user.email} accepted the invitation`);
-    await recordActivity('member_login', `${currentUser?.name || user.email} signed in`);
-    await renderInviteBanner();
-    await renderTeamTable();
-  }
-
-  async function handleInviteDecline(inviteId) {
-    const sb = await getSupabase();
-    if (!sb) return;
-    await sb.from('workspace_members')
-      .update({ status: 'declined' })
-      .eq('id', inviteId);
-    await renderInviteBanner();
-  }
-
-  async function switchToOwnWorkspace() {
-    if (!currentUser) return;
-    await loadWorkspace(currentUser.id, currentUser.id);
-    if (state) {
-      state.isWorkspaceMember = false;
-      state.ownerId = currentUser.id;
-    }
-    await enterApp();
-    await renderInviteBanner();
-  }
-
-  /* -------------------- TEAM TABLE (with login + contributions) -------------------- */
-  async function renderTeamTable() {
-    const tbody = document.querySelector('#tblTeam tbody');
-    if (!tbody) return;
-    const sb = await getSupabase();
-    if (!sb) { tbody.innerHTML = '<tr><td colspan="6" class="empty">Supabase not connected.</td></tr>'; return; }
-
-    const { data: { user } } = await sb.auth.getUser();
-    if (!user) { tbody.innerHTML = '<tr><td colspan="6" class="empty">Log in with Supabase to manage team.</td></tr>'; return; }
-
-    const { data: members, error } = await sb.from('workspace_members')
-      .select('*')
-      .eq('owner_id', user.id)
-      .order('created_at', { ascending: false });
-
-    if (error) {
-      tbody.innerHTML = `<tr><td colspan="6" class="empty">Could not load team: ${esc(error.message)}</td></tr>`;
-      return;
-    }
-
-    const { data: logs } = await sb.from('audit_logs')
-      .select('actor_id, actor_email, action')
-      .eq('workspace_id', user.id);
-
-    const counts = new Map();
-    (logs || []).forEach(l => {
-      if (l.action === 'member_login' || l.action === 'member_accepted') return;
-      const key = (l.actor_id || l.actor_email || '').toLowerCase();
-      if (key) counts.set(key, (counts.get(key) || 0) + 1);
-    });
-
-    tbody.innerHTML = (members || []).length
-      ? members.map(m => {
-          const isOnline = m.last_active_at && (Date.now() - new Date(m.last_active_at).getTime()) < 5 * 60 * 1000;
-          const statusLabel = m.status === 'active'
-            ? (isOnline ? 'active · online' : 'active')
-            : m.status;
-          const loginText = m.last_login_at
-            ? new Date(m.last_login_at).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
-            : 'Never';
-          const contribCount = counts.get((m.member_id || m.member_email || '').toLowerCase()) || 0;
-          return `<tr>
-            <td>${esc(m.member_email)}</td>
-            <td><span class="pill">${esc(statusLabel)}</span></td>
-            <td>${esc(ROLE_LABELS[m.role] || m.role || 'Team Member')}</td>
-            <td>${esc(loginText)}</td>
-            <td>${contribCount} action(s)</td>
-            <td><button class="icon" data-member-del="${m.id}">✕</button></td>
-          </tr>`;
-        }).join('')
-      : '<tr><td colspan="6" class="empty">No invitations yet.</td></tr>';
-  }
-     function renderAuditTableFromState() {
-    const tb = document.querySelector('#tblAuditLog tbody');
-    if (!tb) return;
-    const log = state?.audit || [];
-    tb.innerHTML = log.length
-      ? log.map(x => `<tr>
-          <td>${esc(new Date(x.ts).toLocaleString('en-GB'))}</td>
-          <td><b>${esc(x.user || '—')}</b>${x.email ? `<div class="small">${esc(x.email)}</div>` : ''}${x.role ? `<div class="small">${esc(x.role)}</div>` : ''}</td>
-          <td>${esc(x.action)}</td>
-          <td>${esc(x.details || '')}</td>
-        </tr>`).join('')
-      : '<tr><td colspan="4" class="empty">No activity yet.</td></tr>';
-  }
-
-  async function loadAuditLogs() {
-    const sb = await getSupabase();
-    const wsId = state?.ownerId;
-    if (sb && wsId && wsId !== 'local') {
-      try {
-        const { data, error } = await sb.from('audit_logs')
-          .select('*')
-          .eq('workspace_id', wsId)
-          .order('created_at', { ascending: false })
-          .limit(200);
-        if (!error && Array.isArray(data)) {
-          state.audit = data.map(r => ({
-            id: r.id,
-            ts: new Date(r.created_at).getTime(),
-            user: r.actor_name || r.actor_email || 'User',
-            email: r.actor_email || '',
-            role: r.actor_role || '',
-            action: r.action,
-            details: r.details || ''
-          }));
-          renderAuditTableFromState();
-          return;
-        }
-      } catch (e) { console.warn('audit load:', e); }
-    }
-    renderAuditTableFromState();
-  }
-       // Team & invite handling
-    $('#formInvite')?.addEventListener('submit', handleInviteSubmit);
-
-    document.addEventListener('click', e => {
-      const btn = e.target.closest('[data-member-del]');
-      if (btn) handleMemberDelete(btn.dataset.memberDel);
-    });
-   function renderSettings() {
-    // 1. Populate all [data-setting] inputs from state.company
-    $$('[data-setting]').forEach(el => {
-      const [root, key] = el.dataset.setting.split('.');
-      const obj = state[root];
-      if (!obj) return;
-      if (document.activeElement === el) return;
-      if (el.type === 'checkbox') el.checked = !!obj[key];
-      else el.value = obj[key] ?? '';
-    });
-
-    // 2. Load audit trail from Supabase audit_logs + local state
-    loadAuditLogs();
-
-    // 3. Load team & contributions table
-    renderTeamTable();
-
-    // 4. Subscription card
-    const sub = state.subscription;
-    if ($('#subCard') && sub) {
-      const days = daysUntil(sub.end);
-      $('#subCard').innerHTML = `<h3>Subscription</h3><div class="sub-grid">
-        <div><span class="k">Plan</span><span class="v">${esc(sub.plan || 'annual')}</span></div>
-        <div><span class="k">Ends</span><span class="v"><b>${esc(sub.end)}</b></span></div>
-        <div><span class="k">Days left</span><span class="v">${days >= 0 ? days + ' day(s)' : 'Expired'}</span></div>
-        <div><span class="k">Reference</span><span class="v">${esc(sub.reference || '—')}</span></div>
-      </div>`;
-    } else if ($('#subCard')) {
-      $('#subCard').innerHTML = '<h3>Subscription</h3><p class="muted">Local demo / member workspace.</p>';
-    }
-  }
-    renderTeamTable();
-  }
-   
-  /* -------------------- TAX FUNCTIONS -------------------- */
-  function saSbcTax(profit) {
-    const p = Math.max(0, num(profit));
-    if (p <= 95750) return 0;
-    if (p <= 365000) return 0.07 * (p - 95750);
-    if (p <= 550000) return 18847 + 0.21 * (p - 365000);
-    return 57697 + 0.28 * (p - 550000);
-  }
-  function saSbcBands(profit) {
-    const p = Math.max(0, num(profit));
-    const bands = [[0, 95750, 0], [95750, 365000, 0.07], [365000, 550000, 0.21], [550000, Infinity, 0.28]];
-    const out = [];
-    bands.forEach(([lo, hi, rate]) => {
-      if (p > lo) {
-        const base = Math.min(p, hi) - lo;
-        out.push({ label: `${money0(lo)} – ${hi === Infinity ? 'above' : money0(hi)}`, rate: rate * 100, base, tax: base * rate });
-      }
-    });
-    return out;
-  }
-  function calcAnnualPaye(annualGross) {
-    let tax = 0;
-    if (annualGross <= 237100) tax = annualGross * 0.18;
-    else if (annualGross <= 370500) tax = 42678 + (annualGross - 237100) * 0.26;
-    else if (annualGross <= 512800) tax = 77362 + (annualGross - 370500) * 0.31;
-    else if (annualGross <= 673000) tax = 121475 + (annualGross - 512800) * 0.36;
-    else if (annualGross <= 857900) tax = 179147 + (annualGross - 673000) * 0.39;
-    else if (annualGross <= 1817000) tax = 251258 + (annualGross - 857900) * 0.41;
-    else tax = 644489 + (annualGross - 1817000) * 0.45;
-    return Math.max(0, tax - 17235);
-  }
-  function calcPayroll(emp, employees) {
-    const gross = num(emp.gross);
-    const monthlyPaye = calcAnnualPaye(gross * 12) / 12;
-    const uif = Math.min(gross * 0.01, 177.12);
-    const totalAnnual = (employees || []).reduce((a, e) => a + num(e.gross) * 12, 0);
-    const sdl = totalAnnual <= 500000 ? 0 : gross * 0.01;
-    return { gross, paye: monthlyPaye, uif, sdl, net: gross - monthlyPaye - uif };
-  }
-  function getTerm(key) {
-    const type = state?.company?.orgType || 'company';
-    const nonProfit = ['npo', 'school', 'trust'].includes(type);
-    const sole = type === 'sole_prop';
-    const t = {
-      revenue: nonProfit ? 'Income' : 'Revenue',
-      profit: nonProfit ? 'Surplus / (Deficit)' : 'Profit for the period',
-      equity: nonProfit ? 'Fund Balance' : 'Equity',
-      retained: nonProfit ? 'Accumulated Fund' : 'Retained Earnings'
-    };
-    return t[key] || key;
-  }
-  function vatSplit(amount, code, ratePct, inclusive) {
-    amount = num(amount); ratePct = num(ratePct) || 15;
-    if (code !== 'std' || ratePct <= 0) return { net: amount, vat: 0, gross: amount };
-    if (inclusive) { const net = amount / (1 + ratePct / 100); return { net, vat: amount - net, gross: amount }; }
-    const vat = amount * ratePct / 100;
-    return { net: amount, vat, gross: amount + vat };
-  }
-  function assetDepreciation(a, asOf) {
-    const cost = num(a.cost), life = Math.max(1, num(a.life) || 5), salvage = num(a.salvage);
-    if (!a.date || !asOf || asOf < a.date) return { years: 0, annual: 0, accum: 0, nbv: cost };
-    const years = Math.max(0, (parseISO(asOf) - parseISO(a.date)) / (365.25 * 864e5));
-    const annual = (cost - salvage) / life;
-    const accum = Math.min(cost - salvage, annual * Math.min(years, life));
-    return { years, annual, accum, nbv: cost - accum };
-  }
-
-     function buildInviteEmail({ inviterName, inviterEmail, companyName, roleLabel, capabilities, invitedEmail, personalNote }) {
-    const eInviter = esc(inviterName);
-    const eInviterEmail = esc(inviterEmail);
-    const eCompany = esc(companyName);
-    const eRole = esc(roleLabel);
-    const eInvited = esc(invitedEmail);
-    const bullets = capabilities.map(c => `<li>${esc(c)}</li>`).join('');
-    const note = personalNote
-      ? `<div style="background:#fafcfb;border-left:3px solid #007a4d;padding:12px 16px;margin:20px 0;font-style:italic;color:#334155;font-size:13.5px">
-           &ldquo;${esc(personalNote)}&rdquo;
-           <div style="font-style:normal;font-size:12px;color:#94a3b8;margin-top:6px">— ${eInviter}</div>
-         </div>`
-      : '';
-
-    return `
-    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#f1f5f9;padding:32px 16px;color:#0f172a">
-      <div style="max-width:560px;margin:0 auto;background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px -8px rgba(15,23,42,.15)">
-        <div style="background:linear-gradient(135deg,#007a4d,#00663f);padding:24px 28px;color:#fff">
-          <div style="font-size:22px;line-height:1;margin-bottom:10px">🦓</div>
-          <div style="font-size:11px;letter-spacing:.14em;text-transform:uppercase;font-weight:700;opacity:.85">Viewport Accounting Tool</div>
-          <div style="font-size:20px;font-weight:700;letter-spacing:-.02em;margin-top:6px">You've been invited to collaborate</div>
-        </div>
-        <div style="padding:28px;line-height:1.6;font-size:14.5px;color:#334155">
-          <p style="margin:0 0 18px">
-            <strong>${eInviter}</strong>
-            (<a href="mailto:${eInviterEmail}" style="color:#007a4d;text-decoration:none">${eInviterEmail}</a>)
-            has invited you to join the accounting workspace for
-            <strong>${eCompany}</strong> as <strong>${eRole}</strong>.
-          </p>
-
-          <div style="text-align:center;margin:26px 0">
-            <a href="${APP_URL}" style="display:inline-block;background:#007a4d;color:#fff;padding:14px 28px;border-radius:11px;text-decoration:none;font-weight:700;font-size:15px;box-shadow:0 6px 14px -6px rgba(0,122,77,.6)">
-              Open Viewport Accounting →
-            </a>
-          </div>
-
-          <div style="background:#f0fdf6;border:1px solid #bbf7d0;border-radius:10px;padding:14px 16px;margin:20px 0">
-            <div style="font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;font-weight:700;color:#065f46;margin-bottom:6px">How to accept</div>
-            <ol style="margin:0;padding-left:18px;font-size:13.5px;color:#065f46;line-height:1.7">
-              <li>Click the button above to open the app.</li>
-              <li>Sign in with <strong>Google using ${eInvited}</strong> — the invite is tied to that email.</li>
-              <li>The invitation appears at the top of the workspace — click <strong>Accept</strong>.</li>
-            </ol>
-          </div>
-
-          <p style="margin:0 0 10px;font-weight:600;color:#0f172a;font-size:13.5px">As ${eRole}, you'll have access to:</p>
-          <ul style="margin:0 0 20px;padding-left:20px;font-size:13.5px;line-height:1.7;color:#475569">${bullets}</ul>
-
-          ${note}
-
-          <p style="margin:0 0 8px;font-size:13px;color:#64748b">Invited email: <strong style="color:#0f172a">${eInvited}</strong></p>
-          <p style="margin:0;font-size:12.5px;color:#94a3b8;line-height:1.6">
-            🔒 Secured by Supabase Auth — only the Google account matching
-            <strong>${eInvited}</strong> can accept. All activity is recorded in the workspace audit trail.
-          </p>
-        </div>
-        <div style="padding:16px 28px 22px;border-top:1px solid #eef2f7;font-size:12px;color:#94a3b8;line-height:1.6">
-          This invitation remains active until accepted or revoked by the workspace owner.
-          If you weren't expecting this email, you can safely ignore it.
-        </div>
-      </div>
-    </div>`;
-  }
-   
-  /* -------------------- STATE -------------------- */
+  /* -------------------- STATE & SUPABASE -------------------- */
   let state = null;
   let currentUser = null;
   let saveTimer = null;
   let supabaseClient = null;
+  let realtimeChannel = null;
 
   function emptyState() {
     return {
       ownerId: null,
+      isWorkspaceMember: false,
+      memberRole: null,
       incomes: [], expenses: [], assets: [], invoices: [], quotes: [], bills: [],
       products: [], employees: [], partners: [], suppliers: [], drawings: [],
       filings: [], audit: [],
@@ -828,6 +233,30 @@
     };
   }
 
+  function companyToProfilePatch(c) {
+    return {
+      company_name: c.name, company_reg_no: c.regNo, company_address: c.address,
+      tax_id: c.taxId, vat_no: c.vatNo, phone: c.phone, email: c.email,
+      currency: c.currency, income_tax_rate: c.incomeTaxRate, vat_rate: c.vatRate,
+      vat_enabled: c.vatEnabled, vat_inclusive: c.vatInclusive, sbc_enabled: c.sbcEnabled,
+      org_type: c.orgType, ncr_no: c.ncrNo, fsp_no: c.fspNo,
+      acc_name: c.accName, acc_firm: c.accFirm, acc_body: c.accBody,
+      acc_number: c.accNumber, acc_report_type: c.accReportType, acc_opinion: c.accOpinion,
+      lock_date: c.lockDate || null,
+      opening_cash: c.openingCash, bank_balance: c.bankBalance,
+      opening_retained_earnings: c.openingRetainedEarnings, inventory: c.inventory,
+      trade_receivables: c.tradeReceivables, trade_payables: c.tradePayables,
+      long_term_loans: c.longTermLoans, other_non_current_assets: c.otherNonCurrentAssets,
+      deferred_tax: c.deferredTax,
+      sars_profile: c.sarsProfile, paye_ref: c.payeRef, uif_ref: c.uifRef, sdl_ref: c.sdlRef,
+      coida_ref: c.coidaRef, industry_code: c.industryCode, lgs_number: c.lgsNumber,
+      lgs_expiry: c.lgsExpiry || null, uif_reg_no: c.uifRegNo, paia_officer: c.paiaOfficer,
+      sars_penalty_pct: c.sarsPenaltyPct, sars_interest_pct: c.sarsInterestPct,
+      uif_penalty_pct: c.uifPenaltyPct, uif_interest_pct: c.uifInterestPct,
+      coida_penalty_pct: c.coidaPenaltyPct, coida_interest_pct: c.coidaInterestPct
+    };
+  }
+
   async function getSupabase() {
     if (supabaseClient) return supabaseClient;
     if (!window.supabase || !window.supabase.createClient) return null;
@@ -848,8 +277,10 @@
   }
 
   /* -------------------- PERSISTENCE -------------------- */
+  function cacheKey(ownerId) { return 'viewport_state_v1_' + (ownerId || 'local'); }
+
   function saveLocal() {
-    try { localStorage.setItem('viewport_state_v1', JSON.stringify(state)); } catch {}
+    try { localStorage.setItem(cacheKey(state.ownerId), JSON.stringify(state)); } catch {}
   }
   function saveState(partial) {
     if (partial) Object.assign(state, partial);
@@ -857,7 +288,7 @@
     clearTimeout(saveTimer);
     saveTimer = setTimeout(async () => {
       const sb = await getSupabase();
-      if (!sb || !currentUser || !state.ownerId) return;
+      if (!sb || !state.ownerId || state.ownerId === 'local') return;
       try {
         await sb.from('financial_data').update({
           incomes: state.incomes, expenses: state.expenses, assets: state.assets,
@@ -869,9 +300,135 @@
       } catch (e) { console.warn('Cloud save skipped:', e); }
     }, 600);
   }
-  function logAudit(action, details = '') {
-    recordActivity(action, details);
+
+  let profileSaveTimer = null;
+  function saveProfile() {
+    clearTimeout(profileSaveTimer);
+    profileSaveTimer = setTimeout(async () => {
+      const sb = await getSupabase();
+      if (!sb || !state || !state.ownerId || state.ownerId === 'local') return;
+      try {
+        await sb.from('profiles').update(companyToProfilePatch(state.company)).eq('id', state.ownerId);
+      } catch (e) { console.warn('Profile save skipped:', e); }
+    }, 600);
   }
+
+  /* -------------------- TEAM, INVITES & ACTIVITY -------------------- */
+  async function renderTeamTable() {
+    const tbody = document.querySelector('#tblTeam tbody');
+    if (!tbody) return;
+    const sb = await getSupabase();
+    if (!sb) { tbody.innerHTML = '<tr><td colspan="6" class="empty">Supabase not connected.</td></tr>'; return; }
+
+    const { data: { user } } = await sb.auth.getUser();
+    if (!user) { tbody.innerHTML = '<tr><td colspan="6" class="empty">Log in with Supabase to manage team.</td></tr>'; return; }
+
+    const { data: members, error } = await sb.from('workspace_members')
+      .select('*')
+      .eq('owner_id', user.id)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty">Could not load team: ${esc(error.message)}</td></tr>`;
+      return;
+    }
+
+    const { data: logs } = await sb.from('audit_logs')
+      .select('actor_id, actor_email, action')
+      .eq('workspace_id', user.id);
+
+    const counts = new Map();
+    (logs || []).forEach(l => {
+      if (l.action === 'member_login' || l.action === 'member_accepted') return;
+      const key = (l.actor_id || l.actor_email || '').toLowerCase();
+      if (key) counts.set(key, (counts.get(key) || 0) + 1);
+    });
+
+    tbody.innerHTML = (members || []).length
+      ? members.map(m => {
+          const isOnline = m.last_active_at && (Date.now() - new Date(m.last_active_at).getTime()) < 5 * 60 * 1000;
+          const statusLabel = m.status === 'active' ? (isOnline ? 'active · online' : 'active') : m.status;
+          const loginText = m.last_login_at
+            ? new Date(m.last_login_at).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+            : 'Never';
+          const contribCount = counts.get((m.member_id || m.member_email || '').toLowerCase()) || 0;
+          return `<tr>
+            <td>${esc(m.member_email)}</td>
+            <td><span class="pill">${esc(statusLabel)}</span></td>
+            <td>${esc(ROLE_LABELS[m.role] || m.role || 'Team Member')}</td>
+            <td>${esc(loginText)}</td>
+            <td>${contribCount} action(s)</td>
+            <td><button class="icon" data-member-del="${m.id}">✕</button></td>
+          </tr>`;
+        }).join('')
+      : '<tr><td colspan="6" class="empty">No invitations yet.</td></tr>';
+  }
+
+  async function handleInviteSubmit(e) {
+    e.preventDefault();
+    const form = e.target;
+    const fd = new FormData(form);
+    const email = (fd.get('email') || '').trim().toLowerCase();
+    const role = fd.get('role') || 'editor';
+    const personalNote = (fd.get('note') || '').trim();
+
+    if (!validEmail(email)) return alert('Enter a valid email address.');
+    const sb = await getSupabase();
+    if (!sb) return alert('Supabase is not connected.');
+    const { data: { user } } = await sb.auth.getUser();
+    if (!user) return alert('Log in with a Supabase account to invite.');
+    if (email === (user.email || '').toLowerCase()) return alert('You cannot invite yourself.');
+
+    const { error } = await sb.from('workspace_members').insert({
+      owner_id: user.id, member_email: email, status: 'pending', role
+    });
+    if (error) {
+      if (error.code === '23505') return alert('That email has already been invited.');
+      return alert('Invite failed: ' + error.message);
+    }
+
+    await recordActivity('invite_sent', `${email} invited as ${ROLE_LABELS[role] || role}`);
+
+    const inviterName = currentUser?.name || user.email || 'Someone';
+    const inviterEmail = user.email || '';
+    const companyName = state?.company?.name || 'the workspace';
+    const roleLabel = ROLE_LABELS[role] || role;
+    const capabilities = ROLE_CAPABILITIES[role] || ROLE_CAPABILITIES.editor;
+
+    const html = buildInviteEmail({ inviterName, inviterEmail, companyName, roleLabel, capabilities, invitedEmail: email, personalNote });
+    const text = `${inviterName} (${inviterEmail}) invited you to collaborate on ${companyName} as ${roleLabel}. Open ${APP_URL} and sign in with Google as ${email} to accept.`;
+
+    if (INVITE_MAIL_ENDPOINT) {
+      try {
+        await fetch(INVITE_MAIL_ENDPOINT, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain' },
+          body: JSON.stringify({
+            email,
+            subject: `${inviterName} invited you to ${companyName} — Viewport Accounting`,
+            html, text,
+            fromName: `${inviterName} via Viewport Accounting`,
+            replyTo: inviterEmail
+          })
+        });
+      } catch (err) { console.warn('Email send failed:', err); }
+    }
+
+    form.reset();
+    await renderTeamTable();
+    alert(`Invitation sent to ${email}.`);
+  }
+
+  async function handleMemberDelete(memberId) {
+    if (!confirm('Remove this member / cancel invite?')) return;
+    const sb = await getSupabase();
+    if (!sb) return;
+    await sb.from('workspace_members').delete().eq('id', memberId);
+    await renderTeamTable();
+  }
+
+  function logAudit(action, details = '') { recordActivity(action, details); }
 
   async function recordActivity(action, details = '') {
     if (!state) return;
@@ -879,58 +436,271 @@
     const actor = currentUser || { id: null, name: 'User', email: '' };
     const actorId = actor.id && actor.id !== 'local' ? actor.id : null;
     const actorRole = state.isWorkspaceMember ? (state.memberRole || 'member') : 'owner';
-    const nowIso = new Date().toISOString();
 
-    // Update local UI immediately
     state.audit = state.audit || [];
     state.audit.unshift({
-      id: uid(),
-      ts: Date.now(),
-      user: actor.name || actor.email || 'User',
-      email: actor.email || '',
-      role: actorRole,
-      action,
-      details
+      id: uid(), ts: Date.now(), user: actor.name || actor.email || 'User',
+      email: actor.email || '', role: actorRole, action, details
     });
     if (state.audit.length > 300) state.audit.length = 300;
     renderAuditTableFromState();
 
-    // Persist to append-only audit_logs table
     const sb = await getSupabase();
     if (sb && wsId && wsId !== 'local' && actorId) {
       try {
         await sb.from('audit_logs').insert({
-          workspace_id: wsId,
-          actor_id: actorId,
+          workspace_id: wsId, actor_id: actorId,
           actor_name: actor.name || actor.email || 'User',
-          actor_email: actor.email || '',
-          actor_role: actorRole,
-          action,
-          details
+          actor_email: actor.email || '', actor_role: actorRole,
+          action, details
         });
         if (state.isWorkspaceMember) {
           await sb.rpc('touch_member_presence', { p_workspace_id: wsId });
         }
-      } catch (e) {
-        console.warn('audit_logs insert failed:', e);
-      }
+      } catch (e) { console.warn('audit_logs insert failed:', e); }
     }
   }
 
   async function trackMemberPresence() {
     const sb = await getSupabase();
     if (!sb || !currentUser?.id || currentUser.id === 'local') return;
-
-    // 1. If this email has a pending invite, stamp last_login_at so the owner sees they logged in
     try { await sb.rpc('touch_invite_presence'); } catch {}
-
-    // 2. If already in a workspace as active member, stamp login/active and log it
     if (state?.isWorkspaceMember && state.ownerId) {
       try {
         await sb.rpc('touch_member_presence', { p_workspace_id: state.ownerId });
         await recordActivity('member_login', `${currentUser.name || currentUser.email} signed in`);
       } catch {}
     }
+  }
+
+  function renderAuditTableFromState() {
+    const tb = document.querySelector('#tblAuditLog tbody');
+    if (!tb) return;
+    const log = state?.audit || [];
+    tb.innerHTML = log.length
+      ? log.map(x => `<tr>
+          <td>${esc(new Date(x.ts).toLocaleString('en-GB'))}</td>
+          <td><b>${esc(x.user || '—')}</b>${x.email ? `<div class="small">${esc(x.email)}</div>` : ''}${x.role ? `<div class="small">${esc(x.role)}</div>` : ''}</td>
+          <td>${esc(x.action)}</td>
+          <td>${esc(x.details || '')}</td>
+        </tr>`).join('')
+      : '<tr><td colspan="4" class="empty">No activity yet.</td></tr>';
+  }
+
+  async function loadAuditLogs() {
+    const sb = await getSupabase();
+    const wsId = state?.ownerId;
+    if (sb && wsId && wsId !== 'local') {
+      try {
+        const { data, error } = await sb.from('audit_logs')
+          .select('*')
+          .eq('workspace_id', wsId)
+          .order('created_at', { ascending: false })
+          .limit(200);
+        if (!error && Array.isArray(data)) {
+          state.audit = data.map(r => ({
+            id: r.id, ts: new Date(r.created_at).getTime(),
+            user: r.actor_name || r.actor_email || 'User',
+            email: r.actor_email || '', role: r.actor_role || '',
+            action: r.action, details: r.details || ''
+          }));
+          renderAuditTableFromState();
+          return;
+        }
+      } catch (e) { console.warn('audit load:', e); }
+    }
+    renderAuditTableFromState();
+  }
+
+  async function clearAuditLog() {
+    if (!confirm('Clear the audit log?')) return;
+    state.audit = [];
+    const sb = await getSupabase();
+    if (sb && state?.ownerId && state.ownerId !== 'local') {
+      try { await sb.from('audit_logs').delete().eq('workspace_id', state.ownerId); } catch {}
+    }
+    renderAuditTableFromState();
+  }
+
+  async function renderInviteBanner() {
+    let banner = document.getElementById('inviteBanner');
+    if (!banner) {
+      const anchor = document.getElementById('planBanner');
+      if (!anchor) return;
+      anchor.insertAdjacentHTML('afterend', '<div id="inviteBanner" class="plan-banner"></div>');
+      banner = document.getElementById('inviteBanner');
+    }
+    banner.className = 'plan-banner';
+    banner.innerHTML = '';
+
+    const sb = await getSupabase();
+    if (!sb) return;
+    const { data: { user } } = await sb.auth.getUser();
+    if (!user?.email) return;
+
+    const { data: invites } = await sb.from('workspace_members')
+      .select('id, owner_id, role')
+      .eq('status', 'pending')
+      .ilike('member_email', user.email);
+
+    if (!invites || !invites.length) {
+      if (state?.isWorkspaceMember) {
+        banner.className = 'plan-banner warn show';
+        banner.innerHTML = `<div class="grow"><b>You're collaborating in ${esc(state.company.name || 'another workspace')}.</b> Edits here save to the workspace owner's books.</div>
+          <button class="btn sm" id="btnSwitchOwn">Switch to my workspace</button>`;
+        document.getElementById('btnSwitchOwn')?.addEventListener('click', switchToOwnWorkspace);
+      }
+      return;
+    }
+
+    const ownerIds = [...new Set(invites.map(i => i.owner_id))];
+    const { data: profiles } = await sb.from('profiles').select('id, company_name, full_name').in('id', ownerIds);
+    const names = new Map((profiles || []).map(p => [p.id, p.company_name || p.full_name || 'a workspace']));
+
+    banner.className = 'plan-banner warn show';
+    banner.innerHTML = invites.map(inv => `
+      <div class="grow">
+        <b>${esc(names.get(inv.owner_id) || 'A user')}</b> invited you to collaborate as <b>${esc(ROLE_LABELS[inv.role] || inv.role || 'Team Member')}</b>.
+      </div>
+      <button class="btn sm primary" data-invite-accept="${inv.id}" data-owner="${inv.owner_id}">Accept</button>
+      <button class="btn sm" data-invite-decline="${inv.id}">Decline</button>
+    `).join('<hr style="width:100%;border:none;border-top:1px solid #fde68a;margin:6px 0">');
+  }
+
+  async function handleInviteAccept(inviteId, ownerId) {
+    const sb = await getSupabase();
+    if (!sb) return;
+    const { data: { user } } = await sb.auth.getUser();
+    if (!user) return;
+
+    const nowIso = new Date().toISOString();
+    const { error } = await sb.from('workspace_members').update({
+      status: 'active', member_id: user.id, accepted_at: nowIso,
+      last_login_at: nowIso, last_active_at: nowIso
+    }).eq('id', inviteId);
+    if (error) { alert('Could not accept invite: ' + error.message); return; }
+
+    alert('Invite accepted. Loading the shared workspace…');
+    await loadWorkspace(user.id, ownerId);
+    if (state) { state.isWorkspaceMember = true; state.ownerId = ownerId; }
+    await enterApp();
+    await recordActivity('member_accepted', `${currentUser?.name || user.email} accepted the invitation`);
+    await recordActivity('member_login', `${currentUser?.name || user.email} signed in`);
+    await renderInviteBanner();
+    await renderTeamTable();
+  }
+
+  async function handleInviteDecline(inviteId) {
+    const sb = await getSupabase();
+    if (!sb) return;
+    await sb.from('workspace_members').update({ status: 'declined' }).eq('id', inviteId);
+    await renderInviteBanner();
+  }
+
+  async function switchToOwnWorkspace() {
+    if (!currentUser) return;
+    await loadWorkspace(currentUser.id, currentUser.id);
+    if (state) { state.isWorkspaceMember = false; state.ownerId = currentUser.id; }
+    await enterApp();
+    await renderInviteBanner();
+  }
+
+  function buildInviteEmail({ inviterName, inviterEmail, companyName, roleLabel, capabilities, invitedEmail, personalNote }) {
+    const eInviter = esc(inviterName), eInviterEmail = esc(inviterEmail);
+    const eCompany = esc(companyName), eRole = esc(roleLabel), eInvited = esc(invitedEmail);
+    const bullets = capabilities.map(c => `<li>${esc(c)}</li>`).join('');
+    const note = personalNote
+      ? `<div style="background:#fafcfb;border-left:3px solid #007a4d;padding:12px 16px;margin:20px 0;font-style:italic;color:#334155;font-size:13.5px">
+           &ldquo;${esc(personalNote)}&rdquo;
+           <div style="font-style:normal;font-size:12px;color:#94a3b8;margin-top:6px">— ${eInviter}</div>
+         </div>`
+      : '';
+    return `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#f1f5f9;padding:32px 16px;color:#0f172a">
+      <div style="max-width:560px;margin:0 auto;background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px -8px rgba(15,23,42,.15)">
+        <div style="background:linear-gradient(135deg,#007a4d,#00663f);padding:24px 28px;color:#fff">
+          <div style="font-size:22px;line-height:1;margin-bottom:10px">🦓</div>
+          <div style="font-size:11px;letter-spacing:.14em;text-transform:uppercase;font-weight:700;opacity:.85">Viewport Accounting Tool</div>
+          <div style="font-size:20px;font-weight:700;letter-spacing:-.02em;margin-top:6px">You've been invited to collaborate</div>
+        </div>
+        <div style="padding:28px;line-height:1.6;font-size:14.5px;color:#334155">
+          <p style="margin:0 0 18px">
+            <strong>${eInviter}</strong> (<a href="mailto:${eInviterEmail}" style="color:#007a4d;text-decoration:none">${eInviterEmail}</a>)
+            has invited you to join the accounting workspace for <strong>${eCompany}</strong> as <strong>${eRole}</strong>.
+          </p>
+          <div style="text-align:center;margin:26px 0">
+            <a href="${APP_URL}" style="display:inline-block;background:#007a4d;color:#fff;padding:14px 28px;border-radius:11px;text-decoration:none;font-weight:700;font-size:15px;box-shadow:0 6px 14px -6px rgba(0,122,77,.6)">Open Viewport Accounting →</a>
+          </div>
+          <div style="background:#f0fdf6;border:1px solid #bbf7d0;border-radius:10px;padding:14px 16px;margin:20px 0">
+            <div style="font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;font-weight:700;color:#065f46;margin-bottom:6px">How to accept</div>
+            <ol style="margin:0;padding-left:18px;font-size:13.5px;color:#065f46;line-height:1.7">
+              <li>Click the button above to open the app.</li>
+              <li>Sign in with <strong>Google using ${eInvited}</strong> — the invite is tied to that email.</li>
+              <li>The invitation appears at the top of the workspace — click <strong>Accept</strong>.</li>
+            </ol>
+          </div>
+          <p style="margin:0 0 10px;font-weight:600;color:#0f172a;font-size:13.5px">As ${eRole}, you'll have access to:</p>
+          <ul style="margin:0 0 20px;padding-left:20px;font-size:13.5px;line-height:1.7;color:#475569">${bullets}</ul>
+          ${note}
+          <p style="margin:0 0 8px;font-size:13px;color:#64748b">Invited email: <strong style="color:#0f172a">${eInvited}</strong></p>
+          <p style="margin:0;font-size:12.5px;color:#94a3b8;line-height:1.6">🔒 Secured by Supabase Auth — only the Google account matching <strong>${eInvited}</strong> can accept.</p>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  /* -------------------- TAX FUNCTIONS -------------------- */
+  function saSbcTax(profit) {
+    const p = Math.max(0, num(profit));
+    if (p <= 95750) return 0;
+    if (p <= 365000) return 0.07 * (p - 95750);
+    if (p <= 550000) return 18847 + 0.21 * (p - 365000);
+    return 57697 + 0.28 * (p - 550000);
+  }
+  function calcAnnualPaye(annualGross) {
+    let tax = 0;
+    if (annualGross <= 237100) tax = annualGross * 0.18;
+    else if (annualGross <= 370500) tax = 42678 + (annualGross - 237100) * 0.26;
+    else if (annualGross <= 512800) tax = 77362 + (annualGross - 370500) * 0.31;
+    else if (annualGross <= 673000) tax = 121475 + (annualGross - 512800) * 0.36;
+    else if (annualGross <= 857900) tax = 179147 + (annualGross - 673000) * 0.39;
+    else if (annualGross <= 1817000) tax = 251258 + (annualGross - 857900) * 0.41;
+    else tax = 644489 + (annualGross - 1817000) * 0.45;
+    return Math.max(0, tax - 17235);
+  }
+  function calcPayroll(emp, employees) {
+    const gross = num(emp.gross);
+    const monthlyPaye = calcAnnualPaye(gross * 12) / 12;
+    const uif = Math.min(gross * 0.01, 177.12);
+    const totalAnnual = (employees || []).reduce((a, e) => a + num(e.gross) * 12, 0);
+    const sdl = totalAnnual <= 500000 ? 0 : gross * 0.01;
+    return { gross, paye: monthlyPaye, uif, sdl, net: gross - monthlyPaye - uif };
+  }
+  function getTerm(key) {
+    const type = state?.company?.orgType || 'company';
+    const nonProfit = ['npo', 'school', 'trust'].includes(type);
+    const t = {
+      revenue: nonProfit ? 'Income' : 'Revenue',
+      profit: nonProfit ? 'Surplus / (Deficit)' : 'Profit for the period',
+      equity: nonProfit ? 'Fund Balance' : 'Equity',
+      retained: nonProfit ? 'Accumulated Fund' : 'Retained Earnings'
+    };
+    return t[key] || key;
+  }
+  function vatSplit(amount, code, ratePct, inclusive) {
+    amount = num(amount); ratePct = num(ratePct) || 15;
+    if (code !== 'std' || ratePct <= 0) return { net: amount, vat: 0, gross: amount };
+    if (inclusive) { const net = amount / (1 + ratePct / 100); return { net, vat: amount - net, gross: amount }; }
+    const vat = amount * ratePct / 100;
+    return { net: amount, vat, gross: amount + vat };
+  }
+  function assetDepreciation(a, asOf) {
+    const cost = num(a.cost), life = Math.max(1, num(a.life) || 5), salvage = num(a.salvage);
+    if (!a.date || !asOf || asOf < a.date) return { years: 0, annual: 0, accum: 0, nbv: cost };
+    const years = Math.max(0, (parseISO(asOf) - parseISO(a.date)) / (365.25 * 864e5));
+    const annual = (cost - salvage) / life;
+    const accum = Math.min(cost - salvage, annual * Math.min(years, life));
+    return { years, annual, accum, nbv: cost - accum };
   }
 
   /* -------------------- PERIOD & FILTERS -------------------- */
@@ -1041,6 +811,129 @@
     });
     const legend = slices.slice(0, 8).map((s, i) => `<span><i style="background:${colorFor(i)}"></i>${esc(s.label)} — ${shortNum(s.value)}</span>`).join('');
     el.innerHTML = `<div class="donut-row"><svg viewBox="0 0 170 170" style="width:170px;height:170px;flex:none">${arcs}</svg><div class="legend">${legend}</div></div>`;
+  }
+
+  function renderDailyIncomeChart(from, to) {
+    let el = document.getElementById('chartDailyIncome');
+    if (!el) {
+      const tbl = document.getElementById('tblDaily');
+      const card = tbl?.closest('.card');
+      if (!card) return;
+      card.insertAdjacentHTML('afterbegin',
+        '<div id="chartDailyIncome" style="margin-bottom:14px"></div><p class="muted" id="dailyChartNote" style="margin:0 0 12px"></p>');
+      el = document.getElementById('chartDailyIncome');
+    }
+
+    const noteEl = document.getElementById('dailyChartNote');
+    const incomes = (state.incomes || []).filter(x => x.date && x.date >= from && x.date <= to);
+    const dailyMap = new Map();
+    incomes.forEach(x => dailyMap.set(x.date, (dailyMap.get(x.date) || 0) + num(x.amount)));
+
+    if (!incomes.length) {
+      el.innerHTML = '<p class="empty">No income recorded in this period.</p>';
+      if (noteEl) noteEl.textContent = '';
+      return;
+    }
+
+    const start = parseISO(from), end = parseISO(to);
+    const spanDays = Math.round((end - start) / 864e5) + 1;
+    const useContinuous = spanDays > 0 && spanDays <= 62;
+    let dates = [];
+    if (useContinuous) {
+      for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) dates.push(iso(new Date(d)));
+    } else {
+      dates = [...dailyMap.keys()].sort();
+      if (dates.length > 90) dates = dates.slice(-90);
+    }
+
+    const values = dates.map(d => dailyMap.get(d) || 0);
+
+    // 7-day trailing moving average
+    const maValues = dates.map(d => {
+      const dObj = parseISO(d);
+      let sum = 0;
+      for (let i = 0; i < 7; i++) {
+        const back = new Date(dObj); back.setDate(back.getDate() - i);
+        const key = iso(back);
+        if (key >= from && key <= to) sum += dailyMap.get(key) || 0;
+      }
+      const elapsed = Math.round((dObj - start) / 864e5) + 1;
+      const divisor = Math.max(1, Math.min(7, elapsed));
+      return sum / divisor;
+    });
+
+    const maxV = niceCeil(Math.max(1, ...values, ...maValues));
+    const peakVal = Math.max(...values);
+    const peakDate = dates[values.indexOf(peakVal)];
+
+    const latestMa = maValues[maValues.length - 1] || 0;
+    const prevMa = maValues[Math.max(0, maValues.length - 8)] || 0;
+    let trendWord = 'flat', trendIcon = '→';
+    if (maValues.length > 1 && prevMa > 0) {
+      const pct = ((latestMa - prevMa) / prevMa) * 100;
+      if (pct > 5) { trendWord = 'up'; trendIcon = '▲'; }
+      if (pct < -5) { trendWord = 'down'; trendIcon = '▼'; }
+    } else if (latestMa > 0) { trendWord = 'up'; trendIcon = '▲'; }
+
+    const total = values.reduce((a, b) => a + b, 0);
+    const activeDays = values.filter(v => v > 0).length;
+    const avgActive = activeDays ? total / activeDays : 0;
+    if (noteEl) {
+      const scope = useContinuous
+        ? `Daily income from ${fmtDate(from)} to ${fmtDate(to)}`
+        : `Showing ${dates.length} active income day(s) in this period`;
+      noteEl.textContent = `${scope} · Total ${money(total)} · Avg/active day ${money(avgActive)} · Best ${fmtDate(peakDate)} (${money(peakVal)}) · 7-day avg ${money(latestMa)} (${trendIcon} ${trendWord})`;
+    }
+
+    const w = 640, h = 245, pad = { l: 48, r: 14, t: 16, b: 34 };
+    const innerW = w - pad.l - pad.r, innerH = h - pad.t - pad.b;
+    const step = innerW / Math.max(1, dates.length);
+    const barW = Math.max(2, Math.min(28, step * 0.72));
+    const y = v => pad.t + innerH - (v / maxV) * innerH;
+    const cx = i => pad.l + i * step + step / 2;
+
+    let grid = '';
+    for (let i = 0; i <= 4; i++) {
+      const gv = (maxV / 4) * i, gy = y(gv);
+      grid += `<line x1="${pad.l}" x2="${w - pad.r}" y1="${gy}" y2="${gy}" stroke="#eef2f7" stroke-width="1"/>`;
+      grid += `<text x="${pad.l - 7}" y="${gy + 4}" text-anchor="end" fill="#94a3b8" font-size="11">${shortNum(gv)}</text>`;
+    }
+
+    let bars = '';
+    const labelEvery = Math.max(1, Math.ceil(dates.length / 8));
+    dates.forEach((d, i) => {
+      const v = values[i], bh = (v / maxV) * innerH, centerX = cx(i);
+      const bx = centerX - barW / 2, by = pad.t + innerH - bh;
+      const isPeak = v > 0 && v === peakVal;
+      if (v > 0) {
+        bars += `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, bh).toFixed(1)}" rx="3" fill="${isPeak ? '#ffb612' : '#007a4d'}"><title>${fmtDate(d)}: ${money(v)}</title></rect>`;
+      } else if (useContinuous && dates.length <= 35) {
+        bars += `<circle cx="${centerX.toFixed(1)}" cy="${(pad.t + innerH).toFixed(1)}" r="1.5" fill="#cbd5e1"><title>${fmtDate(d)}: ${money(0)}</title></circle>`;
+      }
+      if (i % labelEvery === 0) {
+        const label = dates.length <= 10 ? fmtDate(d).slice(0, 6) : d.slice(5);
+        bars += `<text x="${centerX.toFixed(1)}" y="${h - 10}" text-anchor="middle" fill="#94a3b8" font-size="10.5">${esc(label)}</text>`;
+      }
+    });
+
+    const maPoints = maValues.map((v, i) => `${cx(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+    const maLine = maValues.length > 1
+      ? `<polyline fill="none" stroke="#2563eb" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" points="${maPoints}" pointer-events="none"/>` : '';
+    const lastIdx = maValues.length - 1;
+    const lastDot = maValues.length
+      ? `<circle cx="${cx(lastIdx).toFixed(1)}" cy="${y(maValues[lastIdx]).toFixed(1)}" r="3.2" fill="#2563eb" stroke="#fff" stroke-width="1.5" pointer-events="none"/>` : '';
+
+    el.innerHTML = `
+      <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;display:block">
+        ${grid}
+        <line x1="${pad.l}" x2="${w - pad.r}" y1="${pad.t + innerH}" y2="${pad.t + innerH}" stroke="#cbd5e1"/>
+        ${bars}${maLine}${lastDot}
+      </svg>
+      <div class="legend" style="margin-top:6px">
+        <span><i style="background:#007a4d"></i>Daily income</span>
+        <span><i style="background:#ffb612"></i>Peak day (${fmtDate(peakDate)})</span>
+        <span><i style="background:#2563eb"></i>7-day moving avg (${trendIcon} ${trendWord})</span>
+      </div>`;
   }
 
   /* -------------------- FILINGS & PENALTIES -------------------- */
@@ -1238,6 +1131,9 @@
     const days = [];
     for (let d = new Date(from); d <= new Date(to) && days.length < 180; d.setDate(d.getDate() + 1)) days.push(iso(new Date(d)));
     renderLineChart($('#chartLine'), days.map(d => d.slice(5)), days.map(d => cashUpTo(d)));
+
+    // Daily income chart + 7-day moving average overlay
+    renderDailyIncomeChart(from, to);
 
     const dailyMap = new Map();
     incomes.forEach(x => { if (x.date) dailyMap.set(x.date, (dailyMap.get(x.date) || 0) + num(x.amount)); });
@@ -1453,13 +1349,15 @@
       if (el.type === 'checkbox') el.checked = !!obj[key];
       else el.value = obj[key] ?? '';
     });
-    const audit = state.audit || [];
-    const tb = $('#tblAuditLog tbody');
-    if (tb) tb.innerHTML = audit.length ? audit.map(x => `<tr><td>${esc(new Date(x.ts).toLocaleString('en-GB'))}</td><td>${esc(x.user)}</td><td>${esc(x.action)}</td><td>${esc(x.details || '')}</td></tr>`).join('') : '<tr><td colspan="4" class="empty">No activity yet.</td></tr>';
+    loadAuditLogs();
+    renderTeamTable();
+
     const sub = state.subscription;
     if ($('#subCard') && sub) {
       const days = daysUntil(sub.end);
       $('#subCard').innerHTML = `<h3>Subscription</h3><div class="sub-grid"><div><span class="k">Plan</span><span class="v">${esc(sub.plan || 'annual')}</span></div><div><span class="k">Ends</span><span class="v"><b>${esc(sub.end)}</b></span></div><div><span class="k">Days left</span><span class="v">${days >= 0 ? days + ' day(s)' : 'Expired'}</span></div><div><span class="k">Reference</span><span class="v">${esc(sub.reference || '—')}</span></div></div>`;
+    } else if ($('#subCard')) {
+      $('#subCard').innerHTML = '<h3>Subscription</h3><p class="muted">Local demo / member workspace.</p>';
     }
   }
 
@@ -1495,7 +1393,7 @@
 
   function printReport() {
     const { from, to } = getPeriodRange(), t = totalsForRange(from, to), cash = cashUpTo(to);
-    printHtml(`<div class="print-doc"><div class="ph"><div><div class="doc-title">Financial Report</div><h1>${esc(state.company.name || 'Organization')}</h1></div><div class="meta">Period: ${from} → ${to}<br>Generated: ${todayISO()}<br>Reg: ${esc(state.company.regNo || '—')}<br>VAT: ${esc(state.company.vatNo || '—')}</div></div><div class="summary"><div>Revenue<b>${money(t.revenue)}</b></div><div>Expenses<b>${money(t.spend)}</b></div><div>Profit<b>${money(t.surplus)}</b></div><div>Cash<b>${money(cash)}</b></div></div>${$('#stmtIncome')?.innerHTML || ''}<div class="foot">Generated by Viewport Accounting Tool</div></div>`);
+    printHtml(`<div class="print-doc"><div class="ph"><div><div class="doc-title">Financial Report</div><h1>${esc(state.company.name || 'Organization')}</h1></div><div class="meta">Period: ${from} → ${to}<br>Generated: ${todayISO()}<br>Reg: ${esc(state.company.regNo || '—')}<br>VAT: ${esc(state.company.vatNo || '—')}</div></div><div class="summary"><div>Revenue<b>${money(t.revenue)}</b></div><div>Expenses<b>${money(t.spend)}</b></div><div>Profit<b>${money(t.surplus)}</b></div><div>Cash<b>${money(cash)}</b></div></div>${$('#stmtIncome')?.innerHTML || ''}${$('#stmtBalance')?.innerHTML || ''}<div class="foot">Generated by Viewport Accounting Tool</div></div>`);
   }
   function printPayslips() {
     const emps = state.employees || [];
@@ -1508,149 +1406,6 @@
   function printIRP6() {
     const p = computeIrp6();
     printHtml(`<div class="print-doc"><div class="ph"><div><div class="doc-title">IRP6 Provisional Tax</div><h1>${esc(p.refs.name)}</h1></div><div class="meta">${p.from} → ${p.to}</div></div><table><tbody><tr><td>Profit YTD</td><td class="r">${money(p.profit)}</td></tr><tr><td>Annualised</td><td class="r">${money(p.annualised)}</td></tr><tr class="tot"><td>Estimated tax</td><td class="r">${money(p.annualTax)}</td></tr></tbody></table></div>`);
-  }
-
-  /* -------------------- UI NAVIGATION & AUTH -------------------- */
-  function showLanding() {
-    $('#boot').style.display = 'none';
-    $('#site').style.display = '';
-    $('#app').style.display = 'none';
-    $('#landing').style.display = '';
-    $('#auth').style.display = 'none';
-    $('#payment-screen').style.display = 'none';
-  }
-  function showAuth(mode) {
-    $('#boot').style.display = 'none';
-    $('#site').style.display = '';
-    $('#app').style.display = 'none';
-    $('#landing').style.display = 'none';
-    $('#auth').style.display = '';
-    $('#payment-screen').style.display = 'none';
-    const login = mode !== 'signup';
-    $('#loginForm').classList.toggle('hidden', !login);
-    $('#signupForm').classList.toggle('hidden', login);
-    $('#authTitle').textContent = login ? 'Welcome back' : 'Create your account';
-    $('#authSub').textContent = login ? 'Log in to your Viewport Accounting Tool workspace.' : 'R 4 850 once-off — 12 months of full premium access.';
-    clearAlert();
-  }
-  function clearAlert() { const a = $('#authAlert'); if (a) a.classList.remove('show', 'ok'); }
-  function alertAuth(msg, ok) {
-    const a = $('#authAlert'); if (!a) return;
-    a.classList.add('show'); a.classList.toggle('ok', !!ok);
-    $('#authAlertIcon').textContent = ok ? '✓' : '⚠️';
-    $('#authAlertText').textContent = msg;
-  }
-  function markBad(id, bad) { const f = document.getElementById(id); if (f) f.classList.toggle('bad', !!bad); }
-  function updateUserChip() {
-    if (!currentUser) return;
-    $('#userName').textContent = currentUser.name || currentUser.email || 'User';
-    $('#userAvatar').textContent = initials(currentUser.name || currentUser.email);
-  }
-
-  async function enterApp() {
-    $('#boot').style.display = 'none';
-    $('#site').style.display = 'none';
-    $('#payment-screen').style.display = 'none';
-    $('#app').style.display = 'block';
-    updateUserChip();
-    if (!state) state = emptyState();
-    renderAll();
-  }
-
-  function enterDemoWorkspace() {
-    if (!currentUser) currentUser = { id: 'local', email: 'demo@viewport.local', name: 'Demo User' };
-    state = seedState();
-    state.ownerId = currentUser.id;
-    saveLocal();
-    enterApp();
-  }
-
-  async function handleAuthSubmit(signup, e) {
-    e.preventDefault();
-    clearAlert();
-    const f = e.target;
-    const email = (signup ? f.email.value : f.email.value).trim().toLowerCase();
-    const pw = f.password.value;
-    if (!validEmail(email)) return alertAuth('Enter a valid email address.');
-    if (!pw) return alertAuth('Enter your password.');
-    const sb = await getSupabase();
-    if (!sb) {
-      currentUser = { id: 'local', email, name: email.split('@')[0] };
-      state = seedState(); state.ownerId = 'local';
-      enterApp(); return;
-    }
-    try {
-      if (signup) {
-        const name = f.name.value.trim(), biz = f.biz.value.trim(), orgType = f.orgType.value;
-        if (pw !== f.password2.value) return alertAuth('Passwords do not match.');
-        if (!f.terms.checked) return alertAuth('Please tick the terms checkbox.');
-        const { data, error } = await sb.auth.signUp({ email, password: pw, options: { data: { full_name: name, company_name: biz, org_type: orgType } } });
-        if (error) return alertAuth(error.message);
-        currentUser = { id: data.user?.id || 'local', email, name };
-        state = f.sample.checked ? seedState() : emptyState();
-        state.company.name = biz || state.company.name;
-        state.company.orgType = orgType;
-        state.ownerId = currentUser.id;
-        enterApp();
-      } else {
-        const { data, error } = await sb.auth.signInWithPassword({ email, password: pw });
-        if (error) return alertAuth(error.message);
-        currentUser = { id: data.user.id, email: data.user.email, name: data.user.user_metadata?.full_name || email.split('@')[0] };
-        await loadWorkspace(data.user.id);
-        enterApp();
-      }
-    } catch (err) {
-      alertAuth('Auth error: ' + err.message + ' — falling back to local workspace.');
-      currentUser = { id: 'local', email, name: email.split('@')[0] };
-      state = seedState(); state.ownerId = 'local';
-      enterApp();
-    }
-  }
-
-  async function loadWorkspace(userId) {
-    try {
-      const saved = localStorage.getItem('viewport_state_v1');
-      if (saved) { const parsed = JSON.parse(saved); if (parsed && parsed.company) { state = parsed; state.ownerId = userId; return; } }
-    } catch {}
-    const sb = await getSupabase();
-    let profile = null, fin = null;
-    if (sb && userId !== 'local') {
-      try {
-        const r1 = await sb.from('profiles').select('*').eq('id', userId).maybeSingle();
-        profile = r1.data;
-        const r2 = await sb.from('financial_data').select('*').eq('user_id', userId).maybeSingle();
-        fin = r2.data;
-      } catch (e) { console.warn('DB load skipped:', e); }
-    }
-    state = emptyState();
-    state.ownerId = userId;
-    if (profile) {
-      state.company = { ...state.company, ...profileToCompany(profile) };
-      if (profile.subscription_end) state.subscription = { plan: 'annual', amount: profile.subscription_amount || PLAN_PRICE, start: profile.subscription_start, end: profile.subscription_end, reference: profile.subscription_reference || '—' };
-    }
-    if (fin) {
-      ['incomes', 'expenses', 'assets', 'invoices', 'quotes', 'bills', 'products', 'employees', 'partners', 'suppliers', 'drawings', 'filings', 'audit'].forEach(k => { if (Array.isArray(fin[k])) state[k] = fin[k]; });
-    } else if (!profile) {
-      state = seedState(); state.ownerId = userId;
-    }
-  }
-
-  async function doLogout() {
-    try { const sb = await getSupabase(); if (sb) await sb.auth.signOut(); } catch {}
-    currentUser = null; state = null;
-    showLanding();
-  }
-
-  async function redirectToYoco(event) {
-    const btn = event?.target; if (btn) { btn.disabled = true; }
-    if (currentUser && currentUser.id && currentUser.id !== 'local') {
-      try {
-        const res = await fetch('https://maqcalckhcancgbwqzhh.supabase.co/functions/v1/yoco-create-checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId: currentUser.id }) });
-        const result = await res.json();
-        if (res.ok && result.redirectUrl) { window.location.href = result.redirectUrl; return; }
-      } catch (e) {}
-    }
-    enterDemoWorkspace();
   }
 
   /* -------------------- BANK CSV IMPORT -------------------- */
@@ -1697,6 +1452,7 @@
       const row = { id: uid(), date: d || todayISO(), desc: String(r[cDesc] || 'Imported'), category: 'Imported', amount: Math.abs(amt), vatCode: 'std', method: 'Imported' };
       if (isInc) { state.incomes.push(row); incN++; } else { state.expenses.push(row); expN++; }
     });
+    recordActivity('import_bank_csv', `${incN} income, ${expN} expense`);
     saveState();
     alert(`Imported ${incN} income and ${expN} expense rows.`);
     cancelImport();
@@ -1708,7 +1464,277 @@
     $('#mappingCard').classList.add('hidden'); $('#uploadStep').classList.remove('hidden');
   }
 
-  /* -------------------- PROFILE & AUDIT -------------------- */
+  /* -------------------- AUTH & WORKSPACE -------------------- */
+  function isSubscriptionActive() {
+    if (!state) return false;
+    if (state.ownerId === 'local' || state.isWorkspaceMember) return true;
+    if (state.paymentStatus === 'paid' && state.subscription?.end) {
+      return parseISO(state.subscription.end) >= parseISO(todayISO());
+    }
+    return true; // fallback
+  }
+
+  function showLanding() {
+    $('#boot').style.display = 'none';
+    $('#site').style.display = '';
+    $('#app').style.display = 'none';
+    $('#landing').style.display = '';
+    $('#auth').style.display = 'none';
+    $('#payment-screen').style.display = 'none';
+  }
+  function showAuth(mode) {
+    $('#boot').style.display = 'none';
+    $('#site').style.display = '';
+    $('#app').style.display = 'none';
+    $('#landing').style.display = 'none';
+    $('#auth').style.display = '';
+    $('#payment-screen').style.display = 'none';
+    const login = mode !== 'signup';
+    $('#loginForm').classList.toggle('hidden', !login);
+    $('#signupForm').classList.toggle('hidden', login);
+    $('#authTitle').textContent = login ? 'Welcome back' : 'Create your account';
+    $('#authSub').textContent = login ? 'Log in to your Viewport Accounting Tool workspace.' : 'R 4 850 once-off — 12 months of full premium access.';
+    clearAlert();
+  }
+  function clearAlert() { const a = $('#authAlert'); if (a) a.classList.remove('show', 'ok'); }
+  function alertAuth(msg, ok) {
+    const a = $('#authAlert'); if (!a) return;
+    a.classList.add('show'); a.classList.toggle('ok', !!ok);
+    $('#authAlertIcon').textContent = ok ? '✓' : '⚠️';
+    $('#authAlertText').textContent = msg;
+  }
+  function updateUserChip() {
+    if (!currentUser) return;
+    $('#userName').textContent = currentUser.name || currentUser.email || 'User';
+    $('#userAvatar').textContent = initials(currentUser.name || currentUser.email);
+  }
+
+  async function getActiveMembership(userId) {
+    const sb = await getSupabase();
+    if (!sb || !userId || userId === 'local') return null;
+    const { data } = await sb.from('workspace_members')
+      .select('owner_id, role')
+      .eq('member_id', userId)
+      .eq('status', 'active')
+      .maybeSingle();
+    return (data && data.owner_id !== userId) ? data : null;
+  }
+
+  async function loadWorkspace(authUserId, ownerId = null) {
+    let targetOwnerId = ownerId, memberRole = null;
+    if (!targetOwnerId) {
+      const membership = await getActiveMembership(authUserId);
+      targetOwnerId = membership ? membership.owner_id : authUserId;
+      memberRole = membership ? membership.role : null;
+    } else if (targetOwnerId !== authUserId) {
+      const membership = await getActiveMembership(authUserId);
+      memberRole = membership ? membership.role : 'member';
+    }
+    const isMember = targetOwnerId !== authUserId;
+
+    try {
+      const saved = localStorage.getItem(cacheKey(targetOwnerId));
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && parsed.company) {
+          state = parsed;
+          state.ownerId = targetOwnerId;
+          state.currentUserId = authUserId;
+          state.isWorkspaceMember = isMember;
+          state.memberRole = memberRole;
+          initRealtime(targetOwnerId);
+          return;
+        }
+      }
+    } catch {}
+
+    const sb = await getSupabase();
+    let profile = null, fin = null;
+    if (sb && targetOwnerId !== 'local') {
+      try {
+        const r1 = await sb.from('profiles').select('*').eq('id', targetOwnerId).maybeSingle();
+        profile = r1.data;
+        const r2 = await sb.from('financial_data').select('*').eq('user_id', targetOwnerId).maybeSingle();
+        fin = r2.data;
+      } catch (e) { console.warn('DB load skipped:', e); }
+    }
+
+    state = emptyState();
+    state.ownerId = targetOwnerId;
+    state.currentUserId = authUserId;
+    state.isWorkspaceMember = isMember;
+    state.memberRole = memberRole;
+
+    if (profile) {
+      state.company = { ...state.company, ...profileToCompany(profile) };
+      if (profile.subscription_end) {
+        state.subscription = {
+          plan: 'annual', amount: profile.subscription_amount || PLAN_PRICE,
+          start: profile.subscription_start, end: profile.subscription_end,
+          reference: profile.subscription_reference || '—'
+        };
+      }
+      state.paymentStatus = profile.payment_status || 'paid';
+    }
+    if (fin) {
+      ['incomes','expenses','assets','invoices','quotes','bills','products',
+       'employees','partners','suppliers','drawings','filings','audit']
+        .forEach(k => { if (Array.isArray(fin[k])) state[k] = fin[k]; });
+    } else if (!profile && !isMember) {
+      state = seedState();
+      state.ownerId = targetOwnerId;
+      state.currentUserId = authUserId;
+      state.isWorkspaceMember = false;
+    }
+
+    saveLocal();
+    initRealtime(targetOwnerId);
+  }
+
+  function initRealtime(workspaceId) {
+    if (realtimeChannel) { try { realtimeChannel.unsubscribe(); } catch {} realtimeChannel = null; }
+    if (!workspaceId || workspaceId === 'local') return;
+    getSupabase().then(sb => {
+      if (!sb) return;
+      realtimeChannel = sb.channel('ws-sync-' + workspaceId)
+        .on('postgres_changes', {
+          event: 'UPDATE', schema: 'public', table: 'financial_data',
+          filter: `user_id=eq.${workspaceId}`
+        }, payload => {
+          if (!payload.new) return;
+          const n = payload.new;
+          ['incomes','expenses','assets','invoices','quotes','bills','products',
+           'employees','partners','suppliers','drawings','filings','audit']
+            .forEach(k => { if (Array.isArray(n[k])) state[k] = n[k]; });
+          renderAll();
+        })
+        .on('postgres_changes', {
+          event: 'INSERT', schema: 'public', table: 'audit_logs',
+          filter: `workspace_id=eq.${workspaceId}`
+        }, payload => {
+          const r = payload.new; if (!r) return;
+          state.audit = state.audit || [];
+          if (!state.audit.some(x => x.id === r.id)) {
+            state.audit.unshift({
+              id: r.id, ts: new Date(r.created_at).getTime(),
+              user: r.actor_name || r.actor_email || 'User',
+              email: r.actor_email || '', role: r.actor_role || '',
+              action: r.action, details: r.details || ''
+            });
+            renderAuditTableFromState();
+            renderTeamTable();
+          }
+        })
+        .on('postgres_changes', {
+          event: '*', schema: 'public', table: 'workspace_members',
+          filter: `owner_id=eq.${workspaceId}`
+        }, () => { renderTeamTable(); })
+        .subscribe();
+    });
+  }
+
+  async function enterApp() {
+    $('#boot').style.display = 'none';
+    $('#site').style.display = 'none';
+    $('#app').style.display = 'none';
+    $('#payment-screen').style.display = 'none';
+
+    updateUserChip();
+    if (!isSubscriptionActive()) {
+      $('#payment-screen').style.display = 'flex';
+      return;
+    }
+    $('#app').style.display = 'block';
+    if (!state) state = emptyState();
+    renderAll();
+    await trackMemberPresence();
+    await renderInviteBanner();
+  }
+
+  function enterDemoWorkspace() {
+    if (!currentUser) currentUser = { id: 'local', email: 'demo@viewport.local', name: 'Demo User' };
+    state = seedState();
+    state.ownerId = currentUser.id;
+    saveLocal();
+    enterApp();
+  }
+
+  async function handleAuthSubmit(signup, e) {
+    e.preventDefault();
+    clearAlert();
+    const f = e.target;
+    const email = f.email.value.trim().toLowerCase();
+    const pw = f.password.value;
+    if (!validEmail(email)) return alertAuth('Enter a valid email address.');
+    if (!pw) return alertAuth('Enter your password.');
+
+    const sb = await getSupabase();
+    if (!sb) {
+      currentUser = { id: 'local', email, name: email.split('@')[0] };
+      state = seedState(); state.ownerId = 'local';
+      enterApp(); return;
+    }
+
+    try {
+      if (signup) {
+        const name = f.name.value.trim(), biz = f.biz.value.trim(), orgType = f.orgType.value;
+        if (pw !== f.password2.value) return alertAuth('Passwords do not match.');
+        if (!f.terms.checked) return alertAuth('Please tick the terms checkbox.');
+        const { data, error } = await sb.auth.signUp({
+          email, password: pw,
+          options: { data: { full_name: name, company_name: biz, org_type: orgType } }
+        });
+        if (error) return alertAuth(error.message);
+        currentUser = { id: data.user?.id || 'local', email, name };
+        await loadWorkspace(currentUser.id, currentUser.id);
+        if (state && !state.company.name) {
+          state.company.name = biz || state.company.name;
+          state.company.orgType = orgType;
+        }
+        await enterApp();
+      } else {
+        const { data, error } = await sb.auth.signInWithPassword({ email, password: pw });
+        if (error) return alertAuth(error.message);
+        currentUser = {
+          id: data.user.id, email: data.user.email,
+          name: data.user.user_metadata?.full_name || email.split('@')[0]
+        };
+        const membership = await getActiveMembership(data.user.id);
+        const ownerId = membership ? membership.owner_id : data.user.id;
+        await loadWorkspace(data.user.id, ownerId);
+        await enterApp();
+      }
+    } catch (err) {
+      alertAuth('Auth error: ' + err.message);
+    }
+  }
+
+  async function doLogout() {
+    try {
+      if (realtimeChannel) { realtimeChannel.unsubscribe(); realtimeChannel = null; }
+      const sb = await getSupabase();
+      if (sb) await sb.auth.signOut();
+    } catch {}
+    currentUser = null; state = null;
+    window.location.reload();
+  }
+
+  async function redirectToYoco(event) {
+    const btn = event?.target;
+    if (btn) btn.disabled = true;
+    if (currentUser && currentUser.id && currentUser.id !== 'local') {
+      try {
+        const res = await fetch('https://maqcalckhcancgbwqzhh.supabase.co/functions/v1/yoco-create-checkout', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: currentUser.id })
+        });
+        const result = await res.json();
+        if (res.ok && result.redirectUrl) { window.location.href = result.redirectUrl; return; }
+      } catch (e) {}
+    }
+    enterDemoWorkspace();
+  }
+
   async function updateProfile() {
     const name = $('#profName').value.trim();
     if (currentUser) currentUser.name = name;
@@ -1722,15 +1748,13 @@
   async function sendPasswordReset() {
     const sb = await getSupabase();
     if (sb && currentUser?.email) {
-      const { error } = await sb.auth.resetPasswordForEmail(currentUser.email, { redirectTo: window.location.origin });
+      const { error } = await sb.auth.resetPasswordForEmail(currentUser.email, { redirectTo: APP_URL });
       alert(error ? error.message : 'Password reset email sent.');
     } else alert('No cloud account connected.');
   }
-  function clearAuditLog() { state.audit = []; saveState(); renderSettings(); }
 
-  /* -------------------- EVENT LISTENERS -------------------- */
+  /* -------------------- EVENT WIRING -------------------- */
   function bindEvents() {
-    // Landing & auth buttons
     $('#lBurger')?.addEventListener('click', () => $('#lMobile').classList.toggle('open'));
     $$('[data-auth]').forEach(b => b.addEventListener('click', () => showAuth(b.dataset.auth)));
     $$('[data-goto="landing"]').forEach(a => a.addEventListener('click', e => { e.preventDefault(); showLanding(); }));
@@ -1740,32 +1764,22 @@
     }));
     $('#loginForm')?.addEventListener('submit', e => handleAuthSubmit(false, e));
     $('#signupForm')?.addEventListener('submit', e => handleAuthSubmit(true, e));
-    $('#forgotLink')?.addEventListener('click', e => {
-      e.preventDefault();
-      const em = $('#lgEmail')?.value.trim();
-      if (!validEmail(em)) return alertAuth('Enter your email above first, then click Forgot password.');
-      getSupabase().then(sb => sb && sb.auth.resetPasswordForEmail(em, { redirectTo: window.location.origin }));
-      alertAuth('Reset link sent if account exists.', true);
-    });
 
-    // Tabs
     $$('#tabs button').forEach(b => b.addEventListener('click', () => {
       $$('#tabs button').forEach(x => x.classList.remove('active'));
       b.classList.add('active');
       $$('.view').forEach(v => v.classList.remove('active'));
       $('#view-' + b.dataset.view)?.classList.add('active');
+      if (b.dataset.view === 'settings') { loadAuditLogs(); renderTeamTable(); }
     }));
 
-    // Period bar
     $('#periodPreset')?.addEventListener('change', () => { syncPeriodInputs(); renderAll(); });
     $('#periodFrom')?.addEventListener('change', () => renderAll());
     $('#periodTo')?.addEventListener('change', () => renderAll());
 
-    // Top actions
     $('#btnPrint')?.addEventListener('click', printReport);
     $('#btnLogout')?.addEventListener('click', doLogout);
 
-    // Tracking granularity
     $$('#granSeg button').forEach(b => b.addEventListener('click', () => {
       $$('#granSeg button').forEach(x => x.classList.remove('active'));
       b.classList.add('active');
@@ -1773,63 +1787,94 @@
       renderAll();
     }));
 
-    // Income & expense forms
+    // Forms with activity logging
     $('#formIncome')?.addEventListener('submit', e => {
       e.preventDefault(); const fd = new FormData(e.target);
-      state.incomes.push({ id: uid(), date: fd.get('date'), desc: fd.get('desc'), category: fd.get('category'), amount: num(fd.get('amount')), vatCode: fd.get('vatCode'), method: fd.get('method') });
+      const desc = fd.get('desc'), amt = num(fd.get('amount'));
+      state.incomes.push({ id: uid(), date: fd.get('date'), desc, category: fd.get('category'), amount: amt, vatCode: fd.get('vatCode'), method: fd.get('method') });
+      recordActivity('add_income', `${desc} — ${money(amt)}`);
       saveState(); e.target.reset(); e.target.date.value = todayISO(); renderAll();
     });
     $('#formExpense')?.addEventListener('submit', e => {
       e.preventDefault(); const fd = new FormData(e.target);
-      state.expenses.push({ id: uid(), date: fd.get('date'), desc: fd.get('desc'), category: fd.get('category'), amount: num(fd.get('amount')), vatCode: fd.get('vatCode'), method: fd.get('method') });
+      const desc = fd.get('desc'), amt = num(fd.get('amount'));
+      state.expenses.push({ id: uid(), date: fd.get('date'), desc, category: fd.get('category'), amount: amt, vatCode: fd.get('vatCode'), method: fd.get('method') });
+      recordActivity('add_expense', `${desc} — ${money(amt)}`);
       saveState(); e.target.reset(); e.target.date.value = todayISO(); renderAll();
     });
     $('#formInvoice')?.addEventListener('submit', e => {
       e.preventDefault(); const fd = new FormData(e.target);
-      state.invoices.push({ id: uid(), invNo: fd.get('invNo'), client: fd.get('client'), date: fd.get('date'), dueDate: fd.get('dueDate'), amount: num(fd.get('amount')), paid: false });
+      const invNo = fd.get('invNo'), client = fd.get('client'), amt = num(fd.get('amount'));
+      state.invoices.push({ id: uid(), invNo, client, date: fd.get('date'), dueDate: fd.get('dueDate'), amount: amt, paid: false });
+      recordActivity('add_invoice', `${invNo} — ${client}`);
       saveState(); e.target.reset(); renderAll();
     });
     $('#formQuote')?.addEventListener('submit', e => {
       e.preventDefault(); const fd = new FormData(e.target);
-      state.quotes.push({ id: uid(), quoteNo: fd.get('quoteNo'), client: fd.get('client'), date: fd.get('date'), dueDate: fd.get('dueDate'), amount: num(fd.get('amount')), status: 'open' });
+      const quoteNo = fd.get('quoteNo'), client = fd.get('client'), amt = num(fd.get('amount'));
+      state.quotes.push({ id: uid(), quoteNo, client, date: fd.get('date'), dueDate: fd.get('dueDate'), amount: amt, status: 'open' });
+      recordActivity('add_quote', `${quoteNo} — ${client}`);
       saveState(); e.target.reset(); renderAll();
     });
     $('#formBill')?.addEventListener('submit', e => {
       e.preventDefault(); const fd = new FormData(e.target);
-      state.bills.push({ id: uid(), billNo: fd.get('billNo'), supplier: fd.get('supplier'), category: fd.get('category'), date: fd.get('date'), dueDate: fd.get('dueDate'), amount: num(fd.get('amount')), paid: false });
+      const billNo = fd.get('billNo'), supplier = fd.get('supplier'), amt = num(fd.get('amount'));
+      state.bills.push({ id: uid(), billNo, supplier, category: fd.get('category'), date: fd.get('date'), dueDate: fd.get('dueDate'), amount: amt, paid: false });
+      recordActivity('add_bill', `${billNo} — ${supplier}`);
       saveState(); e.target.reset(); renderAll();
     });
     $('#formAsset')?.addEventListener('submit', e => {
       e.preventDefault(); const fd = new FormData(e.target);
-      state.assets.push({ id: uid(), name: fd.get('name'), category: fd.get('category'), date: fd.get('date'), cost: num(fd.get('cost')), life: num(fd.get('life')) || 5, salvage: num(fd.get('salvage')) });
+      const name = fd.get('name'), cost = num(fd.get('cost'));
+      state.assets.push({ id: uid(), name, category: fd.get('category'), date: fd.get('date'), cost, life: num(fd.get('life')) || 5, salvage: num(fd.get('salvage')) });
+      recordActivity('add_asset', `${name} — ${money(cost)}`);
       saveState(); e.target.reset(); e.target.date.value = todayISO(); renderAll();
     });
 
-    // Add buttons
     $('#btnAddProduct')?.addEventListener('click', () => { state.products.push({ id: uid(), name: '', sku: '', qty: 0, cost: 0, price: 0 }); saveState(); renderAll(); });
     $('#btnAddEmp')?.addEventListener('click', () => { state.employees.push({ id: uid(), name: '', idNo: '', role: '', gross: 0, isDirector: false }); saveState(); renderAll(); });
     $('#btnAddPartner')?.addEventListener('click', () => { state.partners.push({ id: uid(), name: '', share: 0, contribution: 0, agreement: '' }); saveState(); renderAll(); });
     $('#btnAddSupplier')?.addEventListener('click', () => { state.suppliers.push({ id: uid(), name: '', category: '', contact: '', terms: '' }); saveState(); renderAll(); });
     $('#btnAddDrawing')?.addEventListener('click', () => { state.drawings.push({ id: uid(), partner: '', date: todayISO(), amount: 0, type: 'Drawing' }); saveState(); renderAll(); });
 
-    // Settings inputs
     $$('[data-setting]').forEach(el => el.addEventListener('input', () => {
       const [root, key] = el.dataset.setting.split('.');
       state[root][key] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? num(el.value) : el.value;
-      saveState();
+      saveProfile();
     }));
-    $('#btnClear')?.addEventListener('click', () => { if (!confirm('Clear all transactions?')) return; state = emptyState(); saveState(); renderAll(); });
-    $('#btnDemo')?.addEventListener('click', () => { state = seedState(); saveState(); renderAll(); });
+    $('#btnClear')?.addEventListener('click', () => {
+      if (!confirm('Clear all transactions?')) return;
+      state = emptyState(); state.ownerId = currentUser?.id || 'local';
+      saveState(); renderAll();
+    });
+    $('#btnDemo')?.addEventListener('click', () => {
+      state = seedState(); state.ownerId = currentUser?.id || 'local';
+      saveState(); renderAll();
+    });
 
-    // Global delegated deletes & sheet edits
+    // Team & invite handling (properly inside bindEvents)
+    $('#formInvite')?.addEventListener('submit', handleInviteSubmit);
+    $('#formInvite')?.addEventListener('submit', handleInviteSubmit);
     document.addEventListener('click', e => {
+      const btn = e.target.closest('[data-member-del]');
+      if (btn) handleMemberDelete(btn.dataset.memberDel);
+    });
+
+    // Delegated click actions
+    document.addEventListener('click', e => {
+      const inv = e.target.closest('[data-invite-accept],[data-invite-decline]');
+      if (inv) {
+        if (inv.dataset.inviteAccept) handleInviteAccept(inv.dataset.inviteAccept, inv.dataset.owner);
+        if (inv.dataset.inviteDecline) handleInviteDecline(inv.dataset.inviteDecline);
+        return;
+      }
       const t = e.target.closest('[data-del-income],[data-del-expense],[data-del-inv],[data-paid-inv],[data-del-quote],[data-del-bill],[data-paid-bill],[data-del-asset],[data-del-product],[data-del-emp],[data-del-partner],[data-del-supplier],[data-del-drawing],[data-filing-pay],[data-filing-del],[data-filing-print]');
       if (!t) return;
       const d = t.dataset;
-      if (d.delIncome) { state.incomes = state.incomes.filter(x => x.id !== d.delIncome); saveState(); renderAll(); }
-      if (d.delExpense) { state.expenses = state.expenses.filter(x => x.id !== d.delExpense); saveState(); renderAll(); }
+      if (d.delIncome) { state.incomes = state.incomes.filter(x => x.id !== d.delIncome); recordActivity('delete_income', d.delIncome); saveState(); renderAll(); }
+      if (d.delExpense) { state.expenses = state.expenses.filter(x => x.id !== d.delExpense); recordActivity('delete_expense', d.delExpense); saveState(); renderAll(); }
       if (d.delInv) { state.invoices = state.invoices.filter(x => x.id !== d.delInv); saveState(); renderAll(); }
-      if (d.paidInv) { const x = state.invoices.find(x => x.id === d.paidInv); if (x) { x.paid = true; saveState(); renderAll(); } }
+      if (d.paidInv) { const x = state.invoices.find(x => x.id === d.paidInv); if (x) { x.paid = true; recordActivity('mark_invoice_paid', x.invNo); saveState(); renderAll(); } }
       if (d.delQuote) { state.quotes = state.quotes.filter(x => x.id !== d.delQuote); saveState(); renderAll(); }
       if (d.delBill) { state.bills = state.bills.filter(x => x.id !== d.delBill); saveState(); renderAll(); }
       if (d.paidBill) { const x = state.bills.find(x => x.id === d.paidBill); if (x) { x.paid = true; saveState(); renderAll(); } }
@@ -1844,7 +1889,10 @@
         if (f) { f.status = 'paid'; f.paidAt = todayISO(); f.paymentRef = prompt('Payment reference:', 'EF-' + uid()) || 'PAID'; saveState(); renderAll(); }
       }
       if (d.filingDel) { state.filings = state.filings.filter(x => x.id !== d.filingDel); saveState(); renderAll(); }
-      if (d.filingPrint) { const f = state.filings.find(x => x.id === d.filingPrint); if (f) printHtml(`<div class="print-doc"><div class="ph"><div><div class="doc-title">Filing Receipt</div><h1>${esc(FILING_TYPES[f.type]?.label || f.type)}</h1></div><div class="meta">Period: ${esc(f.period)}<br>Due: ${esc(f.dueDate)}<br>Status: ${filingStatus(f)}</div></div><table><tbody><tr><td>Amount</td><td class="r">${money(f.amount)}</td></tr><tr><td>Reference</td><td class="r">${esc(f.paymentRef || f.reference || '—')}</td></tr></tbody></table></div>`); }
+      if (d.filingPrint) {
+        const f = state.filings.find(x => x.id === d.filingPrint);
+        if (f) printHtml(`<div class="print-doc"><div class="ph"><div><div class="doc-title">Filing Receipt</div><h1>${esc(FILING_TYPES[f.type]?.label || f.type)}</h1></div><div class="meta">Period: ${esc(f.period)}<br>Due: ${esc(f.dueDate)}<br>Status: ${filingStatus(f)}</div></div><table><tbody><tr><td>Amount</td><td class="r">${money(f.amount)}</td></tr><tr><td>Reference</td><td class="r">${esc(f.paymentRef || f.reference || '—')}</td></tr></tbody></table></div>`);
+      }
     });
 
     // Inline sheet edits
@@ -1889,12 +1937,10 @@
     $('#btnRoeRecord')?.addEventListener('click', () => { const r = computeRoe(); state.filings.push({ id: uid(), type: 'COIDA-ROE', period: r.to, dueDate: FILING_TYPES['COIDA-ROE'].due(r.to), amount: r.totalEarnings, status: 'submitted', submittedAt: todayISO(), submittedBy: currentUser?.name || 'User' }); saveState(); renderAll(); });
     $('#btnExportLabour')?.addEventListener('click', () => downloadJson('labour.json', { uif: computeUif(), roe: computeRoe() }));
 
-    // Registers CSV exports
     $('#btnExportPartners')?.addEventListener('click', () => downloadText('partners.csv', toCsv(['Name', 'Share %', 'Contribution', 'Agreement'], (state.partners || []).map(p => [p.name, p.share, p.contribution, p.agreement]))));
     $('#btnExportSuppliers')?.addEventListener('click', () => downloadText('suppliers.csv', toCsv(['Name', 'Category', 'Contact', 'Terms'], (state.suppliers || []).map(s => [s.name, s.category, s.contact, s.terms]))));
     $('#btnExportAll')?.addEventListener('click', () => downloadJson('viewport-workbook.json', state));
 
-    // Live clock
     function tickClock() {
       const el = $('#liveClock'); if (!el) return;
       const now = new Date();
@@ -1902,7 +1948,6 @@
     }
     tickClock(); setInterval(tickClock, 1000);
 
-    // Set default form dates & categories
     const today = todayISO();
     ['#formIncome', '#formExpense', '#formInvoice', '#formAsset'].forEach(sel => { const f = $(sel); if (f && f.date) f.date.value = today; });
     const cats = ['Sales', 'Consulting', 'Design', 'Rent', 'Software', 'Travel', 'Utilities', 'Salaries', 'Marketing', 'Other'];
@@ -1912,7 +1957,7 @@
     if ($('#footYear')) $('#footYear').textContent = new Date().getFullYear();
   }
 
-  /* -------------------- GLOBAL EXPOSES FOR INLINE HANDLERS -------------------- */
+  /* -------------------- GLOBAL EXPOSES -------------------- */
   window.redirectToYoco = redirectToYoco;
   window.enterDemoWorkspace = enterDemoWorkspace;
   window.logout = doLogout;
@@ -1930,7 +1975,6 @@
   function init() {
     bindEvents();
     syncPeriodInputs();
-    // Start on landing page; if Supabase session exists, restore
     showLanding();
     setTimeout(async () => {
       try {
@@ -1938,9 +1982,14 @@
         if (sb) {
           const { data: { session } } = await sb.auth.getSession();
           if (session?.user) {
-            currentUser = { id: session.user.id, email: session.user.email, name: session.user.user_metadata?.full_name || session.user.email.split('@')[0] };
-            await loadWorkspace(session.user.id);
-            enterApp();
+            currentUser = {
+              id: session.user.id, email: session.user.email,
+              name: session.user.user_metadata?.full_name || session.user.email.split('@')[0]
+            };
+            const membership = await getActiveMembership(session.user.id);
+            const ownerId = membership ? membership.owner_id : session.user.id;
+            await loadWorkspace(session.user.id, ownerId);
+            await enterApp();
           }
         }
       } catch (e) { console.warn('Session restore:', e); }
