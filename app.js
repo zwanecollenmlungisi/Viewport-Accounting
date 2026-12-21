@@ -124,30 +124,51 @@
     const tbody = document.querySelector('#tblTeam tbody');
     if (!tbody) return;
     const sb = await getSupabase();
-    if (!sb) { tbody.innerHTML = '<tr><td colspan="4" class="empty">Supabase not connected.</td></tr>'; return; }
+    if (!sb) { tbody.innerHTML = '<tr><td colspan="6" class="empty">Supabase not connected.</td></tr>'; return; }
 
     const { data: { user } } = await sb.auth.getUser();
-    if (!user) { tbody.innerHTML = '<tr><td colspan="4" class="empty">Log in with Supabase to invite.</td></tr>'; return; }
+    if (!user) { tbody.innerHTML = '<tr><td colspan="6" class="empty">Log in with Supabase to manage team.</td></tr>'; return; }
 
-    const { data, error } = await sb.from('workspace_members')
+    const { data: members, error } = await sb.from('workspace_members')
       .select('*')
       .eq('owner_id', user.id)
       .order('created_at', { ascending: false });
 
     if (error) {
-      console.error('Team load error:', error);
-      tbody.innerHTML = `<tr><td colspan="4" class="empty">Could not load team: ${esc(error.message)}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6" class="empty">Could not load team: ${esc(error.message)}</td></tr>`;
       return;
     }
 
-    tbody.innerHTML = (data || []).length
-      ? data.map(m => `<tr>
-          <td>${esc(m.member_email)}</td>
-          <td><span class="pill">${esc(m.status)}</span></td>
-          <td>${esc(ROLE_LABELS[m.role] || m.role || 'Team Member')}</td>
-          <td><button class="icon" data-member-del="${m.id}">✕</button></td>
-        </tr>`).join('')
-      : '<tr><td colspan="4" class="empty">No invitations yet.</td></tr>';
+    // Count contributions per actor from audit_logs
+    const { data: logs } = await sb.from('audit_logs')
+      .select('actor_id, actor_email, action')
+      .eq('workspace_id', user.id);
+
+    const counts = new Map();
+    (logs || []).forEach(l => {
+      if (l.action === 'member_login' || l.action === 'member_accepted') return;
+      const key = (l.actor_id || l.actor_email || '').toLowerCase();
+      if (key) counts.set(key, (counts.get(key) || 0) + 1);
+    });
+
+    tbody.innerHTML = (members || []).length
+      ? members.map(m => {
+          const isOnline = m.last_active_at && (Date.now() - new Date(m.last_active_at).getTime()) < 5 * 60 * 1000;
+          const statusLabel = m.status === 'active'
+            ? (isOnline ? 'active · online' : 'active')
+            : m.status;
+          const loginText = m.last_login_at ? fmtDate(m.last_login_at.slice(0, 10)) + ' ' + new Date(m.last_login_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : 'Never';
+          const contribCount = counts.get((m.member_id || m.member_email || '').toLowerCase()) || 0;
+          return `<tr>
+            <td>${esc(m.member_email)}</td>
+            <td><span class="pill">${esc(statusLabel)}</span></td>
+            <td>${esc(ROLE_LABELS[m.role] || m.role || 'Team Member')}</td>
+            <td>${esc(loginText)}</td>
+            <td>${contribCount} action(s)</td>
+            <td><button class="icon" data-member-del="${m.id}">✕</button></td>
+          </tr>`;
+        }).join('')
+      : '<tr><td colspan="6" class="empty">No invitations yet.</td></tr>';
   }
 
   async function handleInviteSubmit(e) {
@@ -230,7 +251,260 @@
     await sb.from('workspace_members').delete().eq('id', memberId);
     await renderTeamTable();
   }
+  /* -------------------- ACTIVITY & PRESENCE LOGGING -------------------- */
+  function logAudit(action, details = '') {
+    recordActivity(action, details);
+  }
 
+  async function recordActivity(action, details = '') {
+    if (!state) return;
+    const wsId = state.ownerId || currentUser?.id;
+    const actor = currentUser || { id: null, name: 'User', email: '' };
+    const actorId = actor.id && actor.id !== 'local' ? actor.id : null;
+    const actorRole = state.isWorkspaceMember ? (state.memberRole || 'member') : 'owner';
+
+    state.audit = state.audit || [];
+    state.audit.unshift({
+      id: uid(),
+      ts: Date.now(),
+      user: actor.name || actor.email || 'User',
+      email: actor.email || '',
+      role: actorRole,
+      action,
+      details
+    });
+    if (state.audit.length > 300) state.audit.length = 300;
+    renderAuditTableFromState();
+
+    const sb = await getSupabase();
+    if (sb && wsId && wsId !== 'local' && actorId) {
+      try {
+        await sb.from('audit_logs').insert({
+          workspace_id: wsId,
+          actor_id: actorId,
+          actor_name: actor.name || actor.email || 'User',
+          actor_email: actor.email || '',
+          actor_role: actorRole,
+          action,
+          details
+        });
+        if (state.isWorkspaceMember) {
+          await sb.rpc('touch_member_presence', { p_workspace_id: wsId });
+        }
+      } catch (e) {
+        console.warn('audit_logs insert failed:', e);
+      }
+    }
+  }
+
+  async function trackMemberPresence() {
+    const sb = await getSupabase();
+    if (!sb || !currentUser?.id || currentUser.id === 'local') return;
+
+    try { await sb.rpc('touch_invite_presence'); } catch {}
+
+    if (state?.isWorkspaceMember && state.ownerId) {
+      try {
+        await sb.rpc('touch_member_presence', { p_workspace_id: state.ownerId });
+        await recordActivity('member_login', `${currentUser.name || currentUser.email} signed in`);
+      } catch {}
+    }
+  }
+
+  function renderAuditTableFromState() {
+    const tb = document.querySelector('#tblAuditLog tbody');
+    if (!tb) return;
+    const log = state?.audit || [];
+    tb.innerHTML = log.length
+      ? log.map(x => `<tr>
+          <td>${esc(new Date(x.ts).toLocaleString('en-GB'))}</td>
+          <td><b>${esc(x.user || '—')}</b>${x.email ? `<div class="small">${esc(x.email)}</div>` : ''}${x.role ? `<div class="small">${esc(x.role)}</div>` : ''}</td>
+          <td>${esc(x.action)}</td>
+          <td>${esc(x.details || '')}</td>
+        </tr>`).join('')
+      : '<tr><td colspan="4" class="empty">No activity yet.</td></tr>';
+  }
+
+  async function loadAuditLogs() {
+    const sb = await getSupabase();
+    const wsId = state?.ownerId;
+    if (sb && wsId && wsId !== 'local') {
+      try {
+        const { data, error } = await sb.from('audit_logs')
+          .select('*')
+          .eq('workspace_id', wsId)
+          .order('created_at', { ascending: false })
+          .limit(200);
+        if (!error && Array.isArray(data)) {
+          state.audit = data.map(r => ({
+            id: r.id,
+            ts: new Date(r.created_at).getTime(),
+            user: r.actor_name || r.actor_email || 'User',
+            email: r.actor_email || '',
+            role: r.actor_role || '',
+            action: r.action,
+            details: r.details || ''
+          }));
+          renderAuditTableFromState();
+          return;
+        }
+      } catch (e) { console.warn('audit load:', e); }
+    }
+    renderAuditTableFromState();
+  }
+
+  /* -------------------- INVITE BANNER & ACCEPT FLOW -------------------- */
+  async function renderInviteBanner() {
+    let banner = document.getElementById('inviteBanner');
+    if (!banner) {
+      const anchor = document.getElementById('planBanner');
+      if (!anchor) return;
+      anchor.insertAdjacentHTML('afterend', '<div id="inviteBanner" class="plan-banner"></div>');
+      banner = document.getElementById('inviteBanner');
+    }
+    banner.className = 'plan-banner';
+    banner.innerHTML = '';
+
+    const sb = await getSupabase();
+    if (!sb) return;
+    const { data: { user } } = await sb.auth.getUser();
+    if (!user?.email) return;
+
+    const { data: invites } = await sb.from('workspace_members')
+      .select('id, owner_id, role')
+      .eq('status', 'pending')
+      .ilike('member_email', user.email);
+
+    if (!invites || !invites.length) {
+      if (state?.isWorkspaceMember) {
+        banner.className = 'plan-banner warn show';
+        banner.innerHTML = `<div class="grow"><b>You're collaborating in ${esc(state.company.name || 'another workspace')}.</b> Edits here save to the workspace owner's books.</div>
+          <button class="btn sm" id="btnSwitchOwn">Switch to my workspace</button>`;
+        document.getElementById('btnSwitchOwn')?.addEventListener('click', switchToOwnWorkspace);
+      }
+      return;
+    }
+
+    const ownerIds = [...new Set(invites.map(i => i.owner_id))];
+    const { data: profiles } = await sb.from('profiles')
+      .select('id, company_name, full_name')
+      .in('id', ownerIds);
+    const names = new Map((profiles || []).map(p => [p.id, p.company_name || p.full_name || 'a workspace']));
+
+    banner.className = 'plan-banner warn show';
+    banner.innerHTML = invites.map(inv => `
+      <div class="grow">
+        <b>${esc(names.get(inv.owner_id) || 'A user')}</b> invited you to collaborate as <b>${esc(ROLE_LABELS[inv.role] || inv.role || 'Team Member')}</b>.
+      </div>
+      <button class="btn sm primary" data-invite-accept="${inv.id}" data-owner="${inv.owner_id}">Accept</button>
+      <button class="btn sm" data-invite-decline="${inv.id}">Decline</button>
+    `).join('<hr style="width:100%;border:none;border-top:1px solid #fde68a;margin:6px 0">');
+  }
+
+  async function handleInviteAccept(inviteId, ownerId) {
+    const sb = await getSupabase();
+    if (!sb) return;
+    const { data: { user } } = await sb.auth.getUser();
+    if (!user) return;
+
+    const nowIso = new Date().toISOString();
+    const { error } = await sb.from('workspace_members')
+      .update({
+        status: 'active',
+        member_id: user.id,
+        accepted_at: nowIso,
+        last_login_at: nowIso,
+        last_active_at: nowIso
+      })
+      .eq('id', inviteId);
+
+    if (error) { alert('Could not accept invite: ' + error.message); return; }
+
+    alert('Invite accepted. Loading the shared workspace…');
+    await loadWorkspace(user.id, ownerId);
+    if (state) {
+      state.isWorkspaceMember = true;
+      state.ownerId = ownerId;
+    }
+    await enterApp();
+    await recordActivity('member_accepted', `${currentUser?.name || user.email} accepted the invitation`);
+    await recordActivity('member_login', `${currentUser?.name || user.email} signed in`);
+    await renderInviteBanner();
+    await renderTeamTable();
+  }
+
+  async function handleInviteDecline(inviteId) {
+    const sb = await getSupabase();
+    if (!sb) return;
+    await sb.from('workspace_members')
+      .update({ status: 'declined' })
+      .eq('id', inviteId);
+    await renderInviteBanner();
+  }
+
+  async function switchToOwnWorkspace() {
+    if (!currentUser) return;
+    await loadWorkspace(currentUser.id, currentUser.id);
+    if (state) {
+      state.isWorkspaceMember = false;
+      state.ownerId = currentUser.id;
+    }
+    await enterApp();
+    await renderInviteBanner();
+  }
+
+  /* -------------------- TEAM TABLE (with login + contributions) -------------------- */
+  async function renderTeamTable() {
+    const tbody = document.querySelector('#tblTeam tbody');
+    if (!tbody) return;
+    const sb = await getSupabase();
+    if (!sb) { tbody.innerHTML = '<tr><td colspan="6" class="empty">Supabase not connected.</td></tr>'; return; }
+
+    const { data: { user } } = await sb.auth.getUser();
+    if (!user) { tbody.innerHTML = '<tr><td colspan="6" class="empty">Log in with Supabase to manage team.</td></tr>'; return; }
+
+    const { data: members, error } = await sb.from('workspace_members')
+      .select('*')
+      .eq('owner_id', user.id)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty">Could not load team: ${esc(error.message)}</td></tr>`;
+      return;
+    }
+
+    const { data: logs } = await sb.from('audit_logs')
+      .select('actor_id, actor_email, action')
+      .eq('workspace_id', user.id);
+
+    const counts = new Map();
+    (logs || []).forEach(l => {
+      if (l.action === 'member_login' || l.action === 'member_accepted') return;
+      const key = (l.actor_id || l.actor_email || '').toLowerCase();
+      if (key) counts.set(key, (counts.get(key) || 0) + 1);
+    });
+
+    tbody.innerHTML = (members || []).length
+      ? members.map(m => {
+          const isOnline = m.last_active_at && (Date.now() - new Date(m.last_active_at).getTime()) < 5 * 60 * 1000;
+          const statusLabel = m.status === 'active'
+            ? (isOnline ? 'active · online' : 'active')
+            : m.status;
+          const loginText = m.last_login_at
+            ? new Date(m.last_login_at).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+            : 'Never';
+          const contribCount = counts.get((m.member_id || m.member_email || '').toLowerCase()) || 0;
+          return `<tr>
+            <td>${esc(m.member_email)}</td>
+            <td><span class="pill">${esc(statusLabel)}</span></td>
+            <td>${esc(ROLE_LABELS[m.role] || m.role || 'Team Member')}</td>
+            <td>${esc(loginText)}</td>
+            <td>${contribCount} action(s)</td>
+            <td><button class="icon" data-member-del="${m.id}">✕</button></td>
+          </tr>`;
+        }).join('')
+      : '<tr><td colspan="6" class="empty">No invitations yet.</td></tr>';
+  }
        // Team & invite handling
     $('#formInvite')?.addEventListener('submit', handleInviteSubmit);
 
@@ -238,8 +512,37 @@
       const btn = e.target.closest('[data-member-del]');
       if (btn) handleMemberDelete(btn.dataset.memberDel);
     });
-     function renderSettings() {
-    // ... existing settings code ...
+   function renderSettings() {
+    // 1. Populate all [data-setting] inputs from state.company
+    $$('[data-setting]').forEach(el => {
+      const [root, key] = el.dataset.setting.split('.');
+      const obj = state[root];
+      if (!obj) return;
+      if (document.activeElement === el) return;
+      if (el.type === 'checkbox') el.checked = !!obj[key];
+      else el.value = obj[key] ?? '';
+    });
+
+    // 2. Load audit trail from Supabase audit_logs + local state
+    loadAuditLogs();
+
+    // 3. Load team & contributions table
+    renderTeamTable();
+
+    // 4. Subscription card
+    const sub = state.subscription;
+    if ($('#subCard') && sub) {
+      const days = daysUntil(sub.end);
+      $('#subCard').innerHTML = `<h3>Subscription</h3><div class="sub-grid">
+        <div><span class="k">Plan</span><span class="v">${esc(sub.plan || 'annual')}</span></div>
+        <div><span class="k">Ends</span><span class="v"><b>${esc(sub.end)}</b></span></div>
+        <div><span class="k">Days left</span><span class="v">${days >= 0 ? days + ' day(s)' : 'Expired'}</span></div>
+        <div><span class="k">Reference</span><span class="v">${esc(sub.reference || '—')}</span></div>
+      </div>`;
+    } else if ($('#subCard')) {
+      $('#subCard').innerHTML = '<h3>Subscription</h3><p class="muted">Local demo / member workspace.</p>';
+    }
+  }
     renderTeamTable();
   }
    
@@ -526,11 +829,67 @@
     }, 600);
   }
   function logAudit(action, details = '') {
+    recordActivity(action, details);
+  }
+
+  async function recordActivity(action, details = '') {
     if (!state) return;
+    const wsId = state.ownerId || currentUser?.id;
+    const actor = currentUser || { id: null, name: 'User', email: '' };
+    const actorId = actor.id && actor.id !== 'local' ? actor.id : null;
+    const actorRole = state.isWorkspaceMember ? (state.memberRole || 'member') : 'owner';
+    const nowIso = new Date().toISOString();
+
+    // Update local UI immediately
     state.audit = state.audit || [];
-    state.audit.unshift({ id: uid(), ts: Date.now(), user: currentUser?.name || currentUser?.email || 'User', action, details });
+    state.audit.unshift({
+      id: uid(),
+      ts: Date.now(),
+      user: actor.name || actor.email || 'User',
+      email: actor.email || '',
+      role: actorRole,
+      action,
+      details
+    });
     if (state.audit.length > 300) state.audit.length = 300;
-    saveState();
+    renderAuditTableFromState();
+
+    // Persist to append-only audit_logs table
+    const sb = await getSupabase();
+    if (sb && wsId && wsId !== 'local' && actorId) {
+      try {
+        await sb.from('audit_logs').insert({
+          workspace_id: wsId,
+          actor_id: actorId,
+          actor_name: actor.name || actor.email || 'User',
+          actor_email: actor.email || '',
+          actor_role: actorRole,
+          action,
+          details
+        });
+        if (state.isWorkspaceMember) {
+          await sb.rpc('touch_member_presence', { p_workspace_id: wsId });
+        }
+      } catch (e) {
+        console.warn('audit_logs insert failed:', e);
+      }
+    }
+  }
+
+  async function trackMemberPresence() {
+    const sb = await getSupabase();
+    if (!sb || !currentUser?.id || currentUser.id === 'local') return;
+
+    // 1. If this email has a pending invite, stamp last_login_at so the owner sees they logged in
+    try { await sb.rpc('touch_invite_presence'); } catch {}
+
+    // 2. If already in a workspace as active member, stamp login/active and log it
+    if (state?.isWorkspaceMember && state.ownerId) {
+      try {
+        await sb.rpc('touch_member_presence', { p_workspace_id: state.ownerId });
+        await recordActivity('member_login', `${currentUser.name || currentUser.email} signed in`);
+      } catch {}
+    }
   }
 
   /* -------------------- PERIOD & FILTERS -------------------- */
