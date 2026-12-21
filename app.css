@@ -453,6 +453,13 @@ table.sheet tfoot td {
 
 /* ---- Print root (hidden on screen; shown by @media print) ---- */
 #print-root { display: none; }
+@media print {
+  #site, #app, #boot { display: none !important; }
+  #print-root { display: block !important; }
+  body { background: #fff; }
+  @page { size: A4; margin: 12mm; }
+  .print-doc { font: 11.5px/1.45 Arial, sans-serif; color: #000; }
+}
 
 /* ---- Hide live clock on narrow screens ---- */
 @media (max-width: 950px) {
