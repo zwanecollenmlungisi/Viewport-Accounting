@@ -505,6 +505,47 @@
         }).join('')
       : '<tr><td colspan="6" class="empty">No invitations yet.</td></tr>';
   }
+     function renderAuditTableFromState() {
+    const tb = document.querySelector('#tblAuditLog tbody');
+    if (!tb) return;
+    const log = state?.audit || [];
+    tb.innerHTML = log.length
+      ? log.map(x => `<tr>
+          <td>${esc(new Date(x.ts).toLocaleString('en-GB'))}</td>
+          <td><b>${esc(x.user || '—')}</b>${x.email ? `<div class="small">${esc(x.email)}</div>` : ''}${x.role ? `<div class="small">${esc(x.role)}</div>` : ''}</td>
+          <td>${esc(x.action)}</td>
+          <td>${esc(x.details || '')}</td>
+        </tr>`).join('')
+      : '<tr><td colspan="4" class="empty">No activity yet.</td></tr>';
+  }
+
+  async function loadAuditLogs() {
+    const sb = await getSupabase();
+    const wsId = state?.ownerId;
+    if (sb && wsId && wsId !== 'local') {
+      try {
+        const { data, error } = await sb.from('audit_logs')
+          .select('*')
+          .eq('workspace_id', wsId)
+          .order('created_at', { ascending: false })
+          .limit(200);
+        if (!error && Array.isArray(data)) {
+          state.audit = data.map(r => ({
+            id: r.id,
+            ts: new Date(r.created_at).getTime(),
+            user: r.actor_name || r.actor_email || 'User',
+            email: r.actor_email || '',
+            role: r.actor_role || '',
+            action: r.action,
+            details: r.details || ''
+          }));
+          renderAuditTableFromState();
+          return;
+        }
+      } catch (e) { console.warn('audit load:', e); }
+    }
+    renderAuditTableFromState();
+  }
        // Team & invite handling
     $('#formInvite')?.addEventListener('submit', handleInviteSubmit);
 
