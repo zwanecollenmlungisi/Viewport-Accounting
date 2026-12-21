@@ -186,6 +186,70 @@
     return { years, annual, accum, nbv: cost - accum };
   }
 
+     function buildInviteEmail({ inviterName, inviterEmail, companyName, roleLabel, capabilities, invitedEmail, personalNote }) {
+    const eInviter = esc(inviterName);
+    const eInviterEmail = esc(inviterEmail);
+    const eCompany = esc(companyName);
+    const eRole = esc(roleLabel);
+    const eInvited = esc(invitedEmail);
+    const bullets = capabilities.map(c => `<li>${esc(c)}</li>`).join('');
+    const note = personalNote
+      ? `<div style="background:#fafcfb;border-left:3px solid #007a4d;padding:12px 16px;margin:20px 0;font-style:italic;color:#334155;font-size:13.5px">
+           &ldquo;${esc(personalNote)}&rdquo;
+           <div style="font-style:normal;font-size:12px;color:#94a3b8;margin-top:6px">— ${eInviter}</div>
+         </div>`
+      : '';
+
+    return `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#f1f5f9;padding:32px 16px;color:#0f172a">
+      <div style="max-width:560px;margin:0 auto;background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px -8px rgba(15,23,42,.15)">
+        <div style="background:linear-gradient(135deg,#007a4d,#00663f);padding:24px 28px;color:#fff">
+          <div style="font-size:22px;line-height:1;margin-bottom:10px">🦓</div>
+          <div style="font-size:11px;letter-spacing:.14em;text-transform:uppercase;font-weight:700;opacity:.85">Viewport Accounting Tool</div>
+          <div style="font-size:20px;font-weight:700;letter-spacing:-.02em;margin-top:6px">You've been invited to collaborate</div>
+        </div>
+        <div style="padding:28px;line-height:1.6;font-size:14.5px;color:#334155">
+          <p style="margin:0 0 18px">
+            <strong>${eInviter}</strong>
+            (<a href="mailto:${eInviterEmail}" style="color:#007a4d;text-decoration:none">${eInviterEmail}</a>)
+            has invited you to join the accounting workspace for
+            <strong>${eCompany}</strong> as <strong>${eRole}</strong>.
+          </p>
+
+          <div style="text-align:center;margin:26px 0">
+            <a href="${APP_URL}" style="display:inline-block;background:#007a4d;color:#fff;padding:14px 28px;border-radius:11px;text-decoration:none;font-weight:700;font-size:15px;box-shadow:0 6px 14px -6px rgba(0,122,77,.6)">
+              Open Viewport Accounting →
+            </a>
+          </div>
+
+          <div style="background:#f0fdf6;border:1px solid #bbf7d0;border-radius:10px;padding:14px 16px;margin:20px 0">
+            <div style="font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;font-weight:700;color:#065f46;margin-bottom:6px">How to accept</div>
+            <ol style="margin:0;padding-left:18px;font-size:13.5px;color:#065f46;line-height:1.7">
+              <li>Click the button above to open the app.</li>
+              <li>Sign in with <strong>Google using ${eInvited}</strong> — the invite is tied to that email.</li>
+              <li>The invitation appears at the top of the workspace — click <strong>Accept</strong>.</li>
+            </ol>
+          </div>
+
+          <p style="margin:0 0 10px;font-weight:600;color:#0f172a;font-size:13.5px">As ${eRole}, you'll have access to:</p>
+          <ul style="margin:0 0 20px;padding-left:20px;font-size:13.5px;line-height:1.7;color:#475569">${bullets}</ul>
+
+          ${note}
+
+          <p style="margin:0 0 8px;font-size:13px;color:#64748b">Invited email: <strong style="color:#0f172a">${eInvited}</strong></p>
+          <p style="margin:0;font-size:12.5px;color:#94a3b8;line-height:1.6">
+            🔒 Secured by Supabase Auth — only the Google account matching
+            <strong>${eInvited}</strong> can accept. All activity is recorded in the workspace audit trail.
+          </p>
+        </div>
+        <div style="padding:16px 28px 22px;border-top:1px solid #eef2f7;font-size:12px;color:#94a3b8;line-height:1.6">
+          This invitation remains active until accepted or revoked by the workspace owner.
+          If you weren't expecting this email, you can safely ignore it.
+        </div>
+      </div>
+    </div>`;
+  }
+   
   /* -------------------- STATE -------------------- */
   let state = null;
   let currentUser = null;
