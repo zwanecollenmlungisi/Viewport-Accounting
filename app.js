@@ -1521,13 +1521,7 @@ $('#lgsStatus').innerHTML = `
       </div>
     `;
   }
-
-  function renderRoePreview() {
-    const el = document.getElementById('roePreview');
-    if (!el || !state) return;
-    el.innerHTML = buildRoeHtml();
-  }
-
+   
   function printRoeDoc() {
     const html = buildRoeHtml();
     printHtml(`<div class="print-doc">${html}</div>`);
