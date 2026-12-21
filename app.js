@@ -1336,8 +1336,42 @@
     $('#labourKpis').innerHTML = `<div class="kpi"><div class="kpi-label">Employees</div><div class="kpi-value">${u.employeeCount}</div></div><div class="kpi"><div class="kpi-label">UIF Total</div><div class="kpi-value">${money0(u.totals.total)}</div></div><div class="kpi"><div class="kpi-label">Annual Earnings (ROE)</div><div class="kpi-value">${money0(r.totalEarnings)}</div></div>`;
     $('#uifBody').innerHTML = `<div class="sub-grid"><div><span class="k">Employee 1%</span><span class="v">${money(u.totals.employee)}</span></div><div><span class="k">Employer 1%</span><span class="v">${money(u.totals.employer)}</span></div><div><span class="k">Total UIF</span><span class="v"><b>${money(u.totals.total)}</b></span></div></div>`;
     $('#roeBody').innerHTML = `<div class="sub-grid"><div><span class="k">Tax Year</span><span class="v">${r.from} → ${r.to}</span></div><div><span class="k">Employees</span><span class="v">${money(r.employeeEarnings)}</span></div><div><span class="k">Directors</span><span class="v">${money(r.directorEarnings)}</span></div><div><span class="k">Total Earnings</span><span class="v"><b>${money(r.totalEarnings)}</b></span></div></div>`;
-    const lgsOk = !!state.company.lgsNumber && !!state.company.lgsExpiry && daysUntil(state.company.lgsExpiry) >= 0;
-    $('#lgsStatus').innerHTML = `<div class="bs-check ${lgsOk ? 'ok' : 'warn'}"><div class="bs-check-row"><b>${lgsOk ? '✓ Letter of Good Standing valid' : '⚠ Missing / expired LGS'}</b><span>${esc(state.company.lgsNumber || '—')} ${esc(state.company.lgsExpiry || '')}</span></div></div>`;
+   const hasLgsNo   = !!state.company.lgsNumber;
+const hasLgsDate = !!state.company.lgsExpiry;
+const lgsDays    = hasLgsDate ? daysUntil(state.company.lgsExpiry) : null;
+
+let lgsOk = false;
+let lgsTitle = '⚠ Missing Letter of Good Standing';
+let lgsDetail = 'Enter your LGS number and expiry date above.';
+
+if (hasLgsNo && hasLgsDate) {
+  if (lgsDays < 0) {
+    lgsTitle = '⚠ Letter of Good Standing expired';
+    lgsDetail = `${state.company.lgsNumber} — expired ${state.company.lgsExpiry}`;
+  } else if (lgsDays <= 30) {
+    lgsOk = true;
+    lgsTitle = `⚠ LGS expires in ${lgsDays} day(s)`;
+    lgsDetail = `${state.company.lgsNumber} — expires ${state.company.lgsExpiry}`;
+  } else {
+    lgsOk = true;
+    lgsTitle = '✓ Letter of Good Standing valid';
+    lgsDetail = `${state.company.lgsNumber} — expires ${state.company.lgsExpiry} (${lgsDays} days left)`;
+  }
+} else if (hasLgsNo) {
+  lgsTitle = '⚠ LGS expiry date missing';
+  lgsDetail = `LGS ${state.company.lgsNumber} — add expiry date above.`;
+} else if (hasLgsDate) {
+  lgsTitle = '⚠ LGS number missing';
+  lgsDetail = `Expiry ${state.company.lgsExpiry} — add LGS number above.`;
+}
+
+$('#lgsStatus').innerHTML = `
+  <div class="bs-check ${lgsOk && lgsDays > 30 ? 'ok' : 'warn'}">
+    <div class="bs-check-row">
+      <b>${esc(lgsTitle)}</b>
+      <span>${esc(lgsDetail)}</span>
+    </div>
+  </div>`;
     renderFilingLog('#labourFilings', { filter: f => f.type === 'UIF' || f.type === 'COIDA-ROE', limit: 10, showKpis: false });
   }
 
