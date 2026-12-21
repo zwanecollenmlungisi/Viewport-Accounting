@@ -1374,7 +1374,128 @@ $('#lgsStatus').innerHTML = `
   </div>`;
     renderFilingLog('#labourFilings', { filter: f => f.type === 'UIF' || f.type === 'COIDA-ROE', limit: 10, showKpis: false });
   }
+function renderRoePreview() {
+  const el = document.getElementById('roePreview');
+  if (!el || !state) return;
 
+  const c = state.company || {};
+  const coidaRef = c.coidaRef || '—';
+  const lgsNo = c.lgsNumber || '—';
+  const industry = c.industryCode || '—';
+
+  // Assessment year (current: 1 March 2026 to 28 Feb 2027)
+  const now = new Date();
+  const year = now.getMonth() >= 2 ? now.getFullYear() : now.getFullYear() - 1;
+  const assessmentYear = `${year}/${year + 1}`;
+  const startDate = `01 March ${year}`;
+  const endDate = `28 February ${year + 1}`;
+
+  // Employees split into employees vs directors
+  const emps = state.employees || [];
+  const employees = emps.filter(e => !e.isDirector);
+  const directors = emps.filter(e => e.isDirector);
+
+  // Cap per employee: R668,000 per annum (2026/2027)
+  const CAP = 668000;
+  const capMonthly = CAP / 12;
+
+  // Monthly breakdown (simplified — assumes constant gross for the year)
+  const months = ['Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb'];
+
+  let totalEmpEarnings = 0;
+  let totalDirEarnings = 0;
+
+  // Calculate per month using employee gross, capped
+  const monthlyEmp = employees.map(e => {
+    const capped = Math.min(num(e.gross) * 12, CAP);
+    totalEmpEarnings += capped;
+    return { count: 1, earnings: capped / 12 };
+  });
+
+  const monthlyDir = directors.map(e => {
+    const capped = Math.min(num(e.gross) * 12, CAP);
+    totalDirEarnings += capped;
+    return { count: 1, earnings: capped / 12 };
+  });
+
+  const empMonthlyTotal = monthlyEmp.reduce((a, x) => a + x.earnings, 0);
+  const dirMonthlyTotal = monthlyDir.reduce((a, x) => a + x.earnings, 0);
+  const grandTotal = totalEmpEarnings + totalDirEarnings;
+
+  // Build read-only form
+  el.innerHTML = `
+    <div style="font-family: system-ui, sans-serif; max-width: 1000px;">
+      <div style="text-align:center; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 16px;">
+        <h2 style="margin:0; font-size:18px;">DEPARTMENT OF EMPLOYMENT AND LABOUR</h2>
+        <div style="font-size:12px; color:#475569;">REPUBLIC OF SOUTH AFRICA</div>
+        <div style="font-size:14px; font-weight:700; margin-top:4px;">RETURN OF EARNINGS (W.As.8)</div>
+        <div style="font-size:12px;">COIDA, 1993 (Act 130 of 1993) Section 82(1)</div>
+        <div style="font-size:12px; margin-top:4px;">Assessment Period: ${startDate} – ${endDate}</div>
+      </div>
+
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:14px; font-size:12px;">
+        <div><b>Reference/CA Number:</b> ${esc(coidaRef)}</div>
+        <div><b>Industry Code:</b> ${esc(industry)}</div>
+        <div><b>Letter of Good Standing:</b> ${esc(lgsNo)}</div>
+        <div><b>Date of Issue:</b> ${todayISO()}</div>
+      </div>
+
+      <div style="font-weight:700; background:#f1f5f9; padding:6px 10px; margin-bottom:10px;">PART 1: EMPLOYER PARTICULARS</div>
+      <table style="width:100%; border-collapse:collapse; font-size:12px; margin-bottom:16px;">
+        <tbody>
+          <tr><td style="padding:4px; border:1px solid #cbd5e1; width:35%;"><b>1.1 Co/CC Name</b></td><td style="padding:4px; border:1px solid #cbd5e1;">${esc(c.name || '—')}</td></tr>
+          <tr><td style="padding:4px; border:1px solid #cbd5e1;"><b>1.3 Co/CC Number</b></td><td style="padding:4px; border:1px solid #cbd5e1;">${esc(c.regNo || '—')}</td></tr>
+          <tr><td style="padding:4px; border:1px solid #cbd5e1;"><b>1.5 UIF Registration No.</b></td><td style="padding:4px; border:1px solid #cbd5e1;">${esc(c.uifRegNo || c.uifRef || '—')}</td></tr>
+          <tr><td style="padding:4px; border:1px solid #cbd5e1;"><b>1.6 Postal Address</b></td><td style="padding:4px; border:1px solid #cbd5e1;">${esc(c.address || '—')}</td></tr>
+          <tr><td style="padding:4px; border:1px solid #cbd5e1;"><b>1.8 Telephone</b></td><td style="padding:4px; border:1px solid #cbd5e1;">${esc(c.phone || '—')}</td></tr>
+          <tr><td style="padding:4px; border:1px solid #cbd5e1;"><b>1.11 Email</b></td><td style="padding:4px; border:1px solid #cbd5e1;">${esc(c.email || '—')}</td></tr>
+        </tbody>
+      </table>
+
+      <div style="font-weight:700; background:#f1f5f9; padding:6px 10px; margin-bottom:10px;">PART 2: DECLARATION OF EARNINGS (${assessmentYear})</div>
+      <p style="font-size:11px; color:#475569;">Earnings are capped at <b>${money(CAP)}</b> per employee/director per annum in terms of COIDA.</p>
+      <table style="width:100%; border-collapse:collapse; font-size:12px;">
+        <thead>
+          <tr style="background:#e2e8f0;">
+            <th style="padding:6px; border:1px solid #cbd5e1;">Month</th>
+            <th style="padding:6px; border:1px solid #cbd5e1;">Employees (Count)</th>
+            <th style="padding:6px; border:1px solid #cbd5e1;">Employees Earnings</th>
+            <th style="padding:6px; border:1px solid #cbd5e1;">Directors (Count)</th>
+            <th style="padding:6px; border:1px solid #cbd5e1;">Directors Earnings</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${months.map((m, i) => `
+            <tr>
+              <td style="padding:4px; border:1px solid #cbd5e1;">${m}</td>
+              <td style="padding:4px; border:1px solid #cbd5e1; text-align:right;">${employees.length}</td>
+              <td style="padding:4px; border:1px solid #cbd5e1; text-align:right;">${money(empMonthlyTotal)}</td>
+              <td style="padding:4px; border:1px solid #cbd5e1; text-align:right;">${directors.length}</td>
+              <td style="padding:4px; border:1px solid #cbd5e1; text-align:right;">${money(dirMonthlyTotal)}</td>
+            </tr>
+          `).join('')}
+          <tr style="font-weight:700; background:#f8fafc;">
+            <td style="padding:4px; border:1px solid #cbd5e1;">Total</td>
+            <td style="padding:4px; border:1px solid #cbd5e1; text-align:right;">—</td>
+            <td style="padding:4px; border:1px solid #cbd5e1; text-align:right;">${money(totalEmpEarnings)}</td>
+            <td style="padding:4px; border:1px solid #cbd5e1; text-align:right;">—</td>
+            <td style="padding:4px; border:1px solid #cbd5e1; text-align:right;">${money(totalDirEarnings)}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div style="margin-top:12px; padding:10px; background:#f0fdf6; border:1px solid #bbf7d0; border-radius:8px;">
+        <b>GRAND TOTAL OF EARNINGS (${assessmentYear}):</b>
+        <div style="font-size:18px; font-weight:800; margin-top:4px;">${money(grandTotal)}</div>
+        <div style="font-size:11px; color:#475569;">Words: ${esc(numberToWords(grandTotal))}</div>
+      </div>
+
+      <div style="margin-top:14px; font-size:11px; color:#64748b;">
+        <b>Declaration:</b> I confirm that the above earnings are accurate and correct.
+      </div>
+    </div>
+  `;
+}
   function renderSettings() {
 $$('[data-setting]').forEach(el => {
   const handler = () => {
