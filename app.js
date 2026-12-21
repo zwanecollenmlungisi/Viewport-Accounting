@@ -1342,13 +1342,29 @@
   }
 
   function renderSettings() {
-    $$('[data-setting]').forEach(el => {
-      const [root, key] = el.dataset.setting.split('.');
-      const obj = state[root]; if (!obj) return;
-      if (document.activeElement === el) return;
-      if (el.type === 'checkbox') el.checked = !!obj[key];
-      else el.value = obj[key] ?? '';
-    });
+$$('[data-setting]').forEach(el => {
+  const handler = () => {
+    const [root, key] = el.dataset.setting.split('.');
+    state[root][key] = el.type === 'checkbox'
+      ? el.checked
+      : el.type === 'number'
+        ? num(el.value)
+        : el.value;
+
+    // Save to profiles (company settings) + local cache
+    if (typeof saveProfile === 'function') saveProfile();
+    saveState();
+
+    // Live-update Labour status when COIDA / UIF fields change
+    if (root === 'company' && [
+      'lgsNumber', 'lgsExpiry', 'coidaRef', 'industryCode', 'uifRegNo', 'paiaOfficer'
+    ].includes(key)) {
+      renderLabour();
+    }
+  };
+  el.addEventListener('input', handler);
+  el.addEventListener('change', handler); // needed for <input type="date">
+});
     loadAuditLogs();
     renderTeamTable();
 
