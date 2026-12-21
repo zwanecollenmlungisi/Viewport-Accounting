@@ -119,6 +119,130 @@
     return 1 + Math.round((t - ft) / (7 * 864e5));
   }
 
+     /* -------------------- TEAM & INVITE FLOW -------------------- */
+  async function renderTeamTable() {
+    const tbody = document.querySelector('#tblTeam tbody');
+    if (!tbody) return;
+    const sb = await getSupabase();
+    if (!sb) { tbody.innerHTML = '<tr><td colspan="4" class="empty">Supabase not connected.</td></tr>'; return; }
+
+    const { data: { user } } = await sb.auth.getUser();
+    if (!user) { tbody.innerHTML = '<tr><td colspan="4" class="empty">Log in with Supabase to invite.</td></tr>'; return; }
+
+    const { data, error } = await sb.from('workspace_members')
+      .select('*')
+      .eq('owner_id', user.id)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      console.error('Team load error:', error);
+      tbody.innerHTML = `<tr><td colspan="4" class="empty">Could not load team: ${esc(error.message)}</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = (data || []).length
+      ? data.map(m => `<tr>
+          <td>${esc(m.member_email)}</td>
+          <td><span class="pill">${esc(m.status)}</span></td>
+          <td>${esc(ROLE_LABELS[m.role] || m.role || 'Team Member')}</td>
+          <td><button class="icon" data-member-del="${m.id}">✕</button></td>
+        </tr>`).join('')
+      : '<tr><td colspan="4" class="empty">No invitations yet.</td></tr>';
+  }
+
+  async function handleInviteSubmit(e) {
+    e.preventDefault();
+    const form = e.target;
+    const fd = new FormData(form);
+    const email = (fd.get('email') || '').trim().toLowerCase();
+    const role = fd.get('role') || 'editor';
+    const personalNote = (fd.get('note') || '').trim();
+
+    if (!validEmail(email)) return alert('Enter a valid email address.');
+
+    const sb = await getSupabase();
+    if (!sb) return alert('Supabase is not connected.');
+
+    const { data: { user } } = await sb.auth.getUser();
+    if (!user) return alert('Log in with a Supabase account to invite.');
+
+    if (email === (user.email || '').toLowerCase()) return alert('You cannot invite yourself.');
+
+    // 1. Save the invite in Supabase
+    const { error } = await sb.from('workspace_members').insert({
+      owner_id: user.id,
+      member_email: email,
+      status: 'pending',
+      role
+    });
+    if (error) {
+      if (error.code === '23505') return alert('That email has already been invited.');
+      return alert('Invite failed: ' + error.message);
+    }
+
+    // 2. Send the invitation email via Google Apps Script
+    if (!INVITE_MAIL_ENDPOINT || INVITE_MAIL_ENDPOINT.includes('PASTE_YOUR')) {
+      console.warn('INVITE_MAIL_ENDPOINT is not configured — invite saved without email.');
+      form.reset();
+      await renderTeamTable();
+      return alert(`Invite saved for ${email}, but email is not configured yet. Add your Google Apps Script URL at the top of js/app.js.`);
+    }
+
+    const inviterName = currentUser?.name || user.email || 'Someone';
+    const inviterEmail = user.email || '';
+    const companyName = state?.company?.name || 'the workspace';
+    const roleLabel = ROLE_LABELS[role] || role;
+    const capabilities = ROLE_CAPABILITIES[role] || ROLE_CAPABILITIES.editor;
+
+    const html = buildInviteEmail({
+      inviterName, inviterEmail, companyName, roleLabel,
+      capabilities, invitedEmail: email, personalNote
+    });
+    const text = `${inviterName} (${inviterEmail}) invited you to collaborate on ${companyName} as ${roleLabel}. Open ${APP_URL} and sign in with Google as ${email} to accept.`;
+
+    try {
+      await fetch(INVITE_MAIL_ENDPOINT, {
+        method: 'POST',
+        mode: 'no-cors', // required because Apps Script doesn't send CORS headers
+        headers: { 'Content-Type': 'text/plain' }, // avoids preflight
+        body: JSON.stringify({
+          email,
+          subject: `${inviterName} invited you to ${companyName} — Viewport Accounting`,
+          html,
+          text,
+          fromName: `${inviterName} via Viewport Accounting`,
+          replyTo: inviterEmail
+        })
+      });
+    } catch (err) {
+      console.warn('Email send failed:', err);
+    }
+
+    form.reset();
+    await renderTeamTable();
+    alert(`Invitation sent to ${email}.\nThey can accept by signing in with Google as ${email} and clicking Accept in the banner.`);
+  }
+
+  async function handleMemberDelete(memberId) {
+    if (!confirm('Remove this member / cancel invite?')) return;
+    const sb = await getSupabase();
+    if (!sb) return;
+    await sb.from('workspace_members').delete().eq('id', memberId);
+    await renderTeamTable();
+  }
+
+       // Team & invite handling
+    $('#formInvite')?.addEventListener('submit', handleInviteSubmit);
+
+    document.addEventListener('click', e => {
+      const btn = e.target.closest('[data-member-del]');
+      if (btn) handleMemberDelete(btn.dataset.memberDel);
+    });
+     function renderSettings() {
+    // ... existing settings code ...
+    renderTeamTable();
+  }
+   
   /* -------------------- TAX FUNCTIONS -------------------- */
   function saSbcTax(profit) {
     const p = Math.max(0, num(profit));
