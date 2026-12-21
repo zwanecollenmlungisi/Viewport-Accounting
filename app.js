@@ -12,6 +12,48 @@
   const REMEMBER_KEY = 'sbz-remember';
   const NB = '\u00A0';
 
+     // Google Apps Script Web App URL (from Deploy → Manage deployments → Web app URL)
+  const INVITE_MAIL_ENDPOINT = 'https://script.google.com/macros/s/AKfycbwMtKCdlYLyQWoZ416BYoc6eVRxCLSqFtMLcxEvyimDbPxoFMGAUsKiVmmzYFyMDOfndw/exec';
+
+  // Current site base URL (works on viewportaccounting.co.za, github.io subpaths, and localhost)
+  const APP_URL = window.location.origin + window.location.pathname.replace(/[^/]*$/, '');
+
+  // Role definitions used by the invite form & email template
+  const ROLE_LABELS = {
+    accountant: 'Accountant / Tax Practitioner',
+    bookkeeper: 'Bookkeeper',
+    partner: 'Partner / Director',
+    editor: 'Team Member',
+    viewer: 'Viewer (read-only)'
+  };
+
+  const ROLE_CAPABILITIES = {
+    accountant: [
+      'Full access to transactions, payroll, asset register and IFRS for SMEs statements',
+      'Prepare VAT201, EMP201, IRP6 and ITR14 return worksheets',
+      'Manage the filing ledger, payment reconciliation and penalty exposure',
+      'Export data to CSV and print A4 submission-ready packs'
+    ],
+    bookkeeper: [
+      'Capture income and expenses and import bank statements',
+      'Manage invoices, quotes, bills and supplier records',
+      'Run payroll and generate EMP201 / UIF declarations',
+      'Prepare periodic reports for review by the accountant'
+    ],
+    partner: [
+      'Review the live dashboard, tracking and full financial statements',
+      'Approve invoices, bills and partner drawings',
+      'Monitor cash position, tax exposure and filing status'
+    ],
+    editor: [
+      'Add and edit transactions, invoices and register entries',
+      'View all reports and dashboards'
+    ],
+    viewer: [
+      'Read-only access to dashboards, statements and reports',
+      'Export data to CSV or print A4 report packs'
+    ]
+  };
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const uid = () => Math.random().toString(36).slice(2, 9);
