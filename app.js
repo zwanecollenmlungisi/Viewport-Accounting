@@ -1374,6 +1374,14 @@ $('#lgsStatus').innerHTML = `
   </div>`;
     renderFilingLog('#labourFilings', { filter: f => f.type === 'UIF' || f.type === 'COIDA-ROE', limit: 10, showKpis: false });
   }
+  function printRoeDoc() {
+    const preview = document.getElementById('roePreview')?.innerHTML || '';
+    if (!preview || preview.trim() === '') {
+      alert('No ROE preview to print. Make sure company details and payroll data are captured.');
+      return;
+    }
+    printHtml(`<div class="print-doc">${preview}</div>`);
+  }
 function renderRoePreview() {
   const el = document.getElementById('roePreview');
   if (!el || !state) return;
