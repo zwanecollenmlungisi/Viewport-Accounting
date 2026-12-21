@@ -1265,48 +1265,63 @@
     const revCat = new Map(), expCat = new Map();
     incomes.forEach(x => revCat.set(x.category || 'Other', (revCat.get(x.category || 'Other') || 0) + num(x.amount)));
     expenses.forEach(x => expCat.set(x.category || 'Other', (expCat.get(x.category || 'Other') || 0) + num(x.amount)));
+
     let stmtInc = `<table class="stmt"><tr class="sec"><td colspan="2">${getTerm('revenue')}</td></tr>`;
     [...revCat.entries()].forEach(([k, v]) => { stmtInc += `<tr><td class="ind">${esc(k)}</td><td class="r">${money(v)}</td></tr>`; });
     stmtInc += `<tr class="tot rule"><td>Total ${getTerm('revenue').toLowerCase()}</td><td class="r">${money(revenue)}</td></tr><tr class="sec"><td colspan="2">Expenses</td></tr>`;
     [...expCat.entries()].forEach(([k, v]) => { stmtInc += `<tr><td class="ind">${esc(k)}</td><td class="r">${money(v)}</td></tr>`; });
     stmtInc += `<tr class="tot rule"><td>Total expenses</td><td class="r">${money(spend)}</td></tr><tr class="grand"><td>${getTerm('profit')}</td><td class="r">${money(surplus)}</td></tr></table>`;
-    $('#stmtIncome').innerHTML = stmtInc;
+    if ($('#stmtIncome')) $('#stmtIncome').innerHTML = stmtInc;
 
-    const cash = cashUpTo(to), inv = num(state.company.inventory), tr = num(state.company.tradeReceivables), tp = num(state.company.tradePayables), ltl = num(state.company.longTermLoans), dt = num(state.company.deferredTax), onca = num(state.company.otherNonCurrentAssets);
+    const cash = cashUpTo(to),
+      inv = num(state.company.inventory),
+      tr = num(state.company.tradeReceivables),
+      tp = num(state.company.tradePayables),
+      ltl = num(state.company.longTermLoans),
+      dt = num(state.company.deferredTax),
+      onca = num(state.company.otherNonCurrentAssets);
+
     const totalNbv = (state.assets || []).reduce((a, x) => a + assetDepreciation(x, to).nbv, 0);
     const curA = cash + inv + tr, nonCurA = totalNbv + onca, totA = curA + nonCurA;
     const totL = tp + ltl + dt;
     const allInc = sumAmt(state.incomes), allExp = sumAmt(state.expenses), drawingsTotal = sumAmt(state.drawings);
     const equity = num(state.company.openingRetainedEarnings) + (allInc - allExp) - drawingsTotal;
     const liabEq = totL + equity, diff = totA - liabEq, ok = Math.abs(diff) < 0.01;
-    $('#stmtBalance').innerHTML = `<table class="stmt">
-      <tr class="sec"><td colspan="2">Current assets</td></tr>
-      <tr><td class="ind">Cash at bank</td><td class="r">${money(cash)}</td></tr>
-      <tr><td class="ind">Inventory</td><td class="r">${money(inv)}</td></tr>
-      <tr><td class="ind">Trade receivables</td><td class="r">${money(tr)}</td></tr>
-      <tr class="tot rule"><td>Total current assets</td><td class="r">${money(curA)}</td></tr>
-      <tr class="sec"><td colspan="2">Non-current assets</td></tr>
-      <tr><td class="ind">PPE (NBV)</td><td class="r">${money(totalNbv)}</td></tr>
-      <tr><td class="ind">Other non-current</td><td class="r">${money(onca)}</td></tr>
-      <tr class="tot rule"><td>Total non-current assets</td><td class="r">${money(nonCurA)}</td></tr>
-      <tr class="grand"><td>TOTAL ASSETS</td><td class="r">${money(totA)}</td></tr>
-      <tr class="sec"><td colspan="2">Liabilities</td></tr>
-      <tr><td class="ind">Trade payables</td><td class="r">${money(tp)}</td></tr>
-      <tr><td class="ind">Long-term loans</td><td class="r">${money(ltl)}</td></tr>
-      <tr><td class="ind">Deferred tax</td><td class="r">${money(dt)}</td></tr>
-      <tr class="tot rule"><td>Total liabilities</td><td class="r">${money(totL)}</td></tr>
-      <tr class="sec"><td colspan="2">${getTerm('equity')}</td></tr>
-      <tr><td class="ind">Opening ${getTerm('retained').toLowerCase()}</td><td class="r">${money(state.company.openingRetainedEarnings)}</td></tr>
-      <tr><td class="ind">Profit / (loss)</td><td class="r">${money(allInc - allExp)}</td></tr>
-      <tr><td class="ind">Less drawings</td><td class="r">(${money(drawingsTotal)})</td></tr>
-      <tr class="tot rule"><td>Total ${getTerm('equity').toLowerCase()}</td><td class="r">${money(equity)}</td></tr>
-      <tr class="grand"><td>TOTAL LIABILITIES &amp; EQUITY</td><td class="r">${money(liabEq)}</td></tr>
-    </table>
-    <div class="bs-check ${ok ? 'ok' : 'warn'}"><div class="bs-check-row"><b>${ok ? '✓ Balance sheet balances' : '⚠ Difference: ' + money(diff)}</b><span>Assets ${money(totA)} vs L+E ${money(liabEq)}</span></div></div>`;
+
+    if ($('#stmtBalance')) {
+      $('#stmtBalance').innerHTML = `<table class="stmt">
+        <tr class="sec"><td colspan="2">Current assets</td></tr>
+        <tr><td class="ind">Cash at bank</td><td class="r">${money(cash)}</td></tr>
+        <tr><td class="ind">Inventory</td><td class="r">${money(inv)}</td></tr>
+        <tr><td class="ind">Trade receivables</td><td class="r">${money(tr)}</td></tr>
+        <tr class="tot rule"><td>Total current assets</td><td class="r">${money(curA)}</td></tr>
+        <tr class="sec"><td colspan="2">Non-current assets</td></tr>
+        <tr><td class="ind">PPE (NBV)</td><td class="r">${money(totalNbv)}</td></tr>
+        <tr><td class="ind">Other non-current</td><td class="r">${money(onca)}</td></tr>
+        <tr class="tot rule"><td>Total non-current assets</td><td class="r">${money(nonCurA)}</td></tr>
+        <tr class="grand"><td>TOTAL ASSETS</td><td class="r">${money(totA)}</td></tr>
+        <tr class="sec"><td colspan="2">Liabilities</td></tr>
+        <tr><td class="ind">Trade payables</td><td class="r">${money(tp)}</td></tr>
+        <tr><td class="ind">Long-term loans</td><td class="r">${money(ltl)}</td></tr>
+        <tr><td class="ind">Deferred tax</td><td class="r">${money(dt)}</td></tr>
+        <tr class="tot rule"><td>Total liabilities</td><td class="r">${money(totL)}</td></tr>
+        <tr class="sec"><td colspan="2">${getTerm('equity')}</td></tr>
+        <tr><td class="ind">Opening ${getTerm('retained').toLowerCase()}</td><td class="r">${money(state.company.openingRetainedEarnings)}</td></tr>
+        <tr><td class="ind">Profit / (loss)</td><td class="r">${money(allInc - allExp)}</td></tr>
+        <tr><td class="ind">Less drawings</td><td class="r">(${money(drawingsTotal)})</td></tr>
+        <tr class="tot rule"><td>Total ${getTerm('equity').toLowerCase()}</td><td class="r">${money(equity)}</td></tr>
+        <tr class="grand"><td>TOTAL LIABILITIES &amp; EQUITY</td><td class="r">${money(liabEq)}</td></tr>
+      </table>
+      <div class="bs-check ${ok ? 'ok' : 'warn'}"><div class="bs-check-row"><b>${ok ? '✓ Balance sheet balances' : '⚠ Difference: ' + money(diff)}</b><span>Assets ${money(totA)} vs L+E ${money(liabEq)}</span></div></div>`;
+    }
 
     const opCash = cashUpTo(from), clCash = cashUpTo(to);
-    $('#stmtCash').innerHTML = `<table class="stmt"><tr class="sec"><td colspan="2">Operating</td></tr><tr><td class="ind">Cash received</td><td class="r">${money(revenue)}</td></tr><tr><td class="ind">Cash paid</td><td class="r">(${money(spend)})</td></tr><tr class="tot rule"><td>Net operating</td><td class="r">${money(surplus)}</td></tr><tr class="grand"><td>Net movement</td><td class="r">${money(clCash - opCash)}</td></tr><tr><td>Opening cash</td><td class="r">${money(opCash)}</td></tr><tr class="grand"><td>Closing cash</td><td class="r">${money(clCash)}</td></tr></table>`;
-    $('#stmtReconciliation').innerHTML = `<table class="stmt"><tr><td>Cash per books</td><td class="r">${money(clCash)}</td></tr><tr><td>Bank statement balance</td><td class="r">${money(state.company.bankBalance)}</td></tr><tr class="grand"><td>Difference</td><td class="r">${money(num(state.company.bankBalance) - clCash)}</td></tr></table>`;
+    if ($('#stmtCash')) {
+      $('#stmtCash').innerHTML = `<table class="stmt"><tr class="sec"><td colspan="2">Operating</td></tr><tr><td class="ind">Cash received</td><td class="r">${money(revenue)}</td></tr><tr><td class="ind">Cash paid</td><td class="r">(${money(spend)})</td></tr><tr class="tot rule"><td>Net operating</td><td class="r">${money(surplus)}</td></tr><tr class="grand"><td>Net movement</td><td class="r">${money(clCash - opCash)}</td></tr><tr><td>Opening cash</td><td class="r">${money(opCash)}</td></tr><tr class="grand"><td>Closing cash</td><td class="r">${money(clCash)}</td></tr></table>`;
+    }
+    if ($('#stmtReconciliation')) {
+      $('#stmtReconciliation').innerHTML = `<table class="stmt"><tr><td>Cash per books</td><td class="r">${money(clCash)}</td></tr><tr><td>Bank statement balance</td><td class="r">${money(state.company.bankBalance)}</td></tr><tr class="grand"><td>Difference</td><td class="r">${money(num(state.company.bankBalance) - clCash)}</td></tr></table>`;
+    }
   }
 
   function renderTaxView(from, to) {
@@ -1314,8 +1329,12 @@
     const inc = filterRange(state.incomes, from, to), exp = filterRange(state.expenses, from, to);
     const profit = sumAmt(inc) - sumAmt(exp);
     const tax = state.company.sbcEnabled ? saSbcTax(profit) : Math.max(0, profit) * (num(state.company.incomeTaxRate) || 27) / 100;
-    $('#taxVat').innerHTML = `<div class="sub-grid"><div><span class="k">VAT Rate</span><span class="v">${v.rate}%</span></div><div><span class="k">Output tax</span><span class="v">${money(v.outputTax)}</span></div><div><span class="k">Input tax</span><span class="v">${money(v.inputTax)}</span></div><div><span class="k">Net VAT</span><span class="v"><b>${money(v.vatPayable)}</b></span></div></div>`;
-    $('#taxIncome').innerHTML = `<div class="sub-grid"><div><span class="k">Profit</span><span class="v">${money(profit)}</span></div><div><span class="k">Basis</span><span class="v">${state.company.sbcEnabled ? 'SBC Scale' : 'Flat ' + (state.company.incomeTaxRate || 27) + '%'}</span></div><div><span class="k">Estimated tax</span><span class="v"><b>${money(tax)}</b></span></div></div>`;
+    if ($('#taxVat')) {
+      $('#taxVat').innerHTML = `<div class="sub-grid"><div><span class="k">VAT Rate</span><span class="v">${v.rate}%</span></div><div><span class="k">Output tax</span><span class="v">${money(v.outputTax)}</span></div><div><span class="k">Input tax</span><span class="v">${money(v.inputTax)}</span></div><div><span class="k">Net VAT</span><span class="v"><b>${money(v.vatPayable)}</b></span></div></div>`;
+    }
+    if ($('#taxIncome')) {
+      $('#taxIncome').innerHTML = `<div class="sub-grid"><div><span class="k">Profit</span><span class="v">${money(profit)}</span></div><div><span class="k">Basis</span><span class="v">${state.company.sbcEnabled ? 'SBC Scale' : 'Flat ' + (state.company.incomeTaxRate || 27) + '%'}</span></div><div><span class="k">Estimated tax</span><span class="v"><b>${money(tax)}</b></span></div></div>`;
+    }
   }
 
   function renderEfiling() {
@@ -1324,56 +1343,115 @@
     const profit = sumAmt(filterRange(state.incomes, from, to)) - sumAmt(filterRange(state.expenses, from, to));
     const itrTax = state.company.sbcEnabled ? saSbcTax(profit) : Math.max(0, profit) * (num(state.company.incomeTaxRate) || 27) / 100;
 
-    $('#vat201Body').innerHTML = `<div class="sub-grid"><div><span class="k">Period</span><span class="v">${v.from} → ${v.to}</span></div><div><span class="k">VAT No</span><span class="v">${esc(v.refs.vatNo)}</span></div><div><span class="k">Output Tax</span><span class="v">${money(v.outputTax)}</span></div><div><span class="k">Input Tax</span><span class="v">${money(v.inputTax)}</span></div><div><span class="k">Net VAT Payable</span><span class="v"><b>${money(v.vatPayable)}</b></span></div></div>`;
-    $('#emp201Body').innerHTML = `<div class="sub-grid"><div><span class="k">Period</span><span class="v">${e.from} → ${e.to}</span></div><div><span class="k">Employees</span><span class="v">${e.employeeCount}</span></div><div><span class="k">PAYE</span><span class="v">${money(e.paye)}</span></div><div><span class="k">UIF Total</span><span class="v">${money(e.uifEmployee + e.uifEmployer)}</span></div><div><span class="k">SDL</span><span class="v">${money(e.sdl)}</span></div><div><span class="k">Total Due</span><span class="v"><b>${money(e.total)}</b></span></div></div>`;
-    $('#irp6Body').innerHTML = `<div class="sub-grid"><div><span class="k">Profit YTD</span><span class="v">${money(p.profit)}</span></div><div><span class="k">Annualised</span><span class="v">${money(p.annualised)}</span></div><div><span class="k">Est. Annual Tax</span><span class="v">${money(p.annualTax)}</span></div><div><span class="k">1st / 2nd Payment</span><span class="v">${money(p.firstPeriod)} / ${money(p.secondPeriod)}</span></div></div>`;
-    $('#itr14Body').innerHTML = `<div class="sub-grid"><div><span class="k">Revenue</span><span class="v">${money(sumAmt(filterRange(state.incomes, from, to)))}</span></div><div><span class="k">Expenses</span><span class="v">${money(sumAmt(filterRange(state.expenses, from, to)))}</span></div><div><span class="k">Taxable Profit</span><span class="v">${money(profit)}</span></div><div><span class="k">Est. Tax</span><span class="v">${money(itrTax)}</span></div></div>`;
+    if ($('#vat201Body')) {
+      $('#vat201Body').innerHTML = `<div class="sub-grid"><div><span class="k">Period</span><span class="v">${v.from} → ${v.to}</span></div><div><span class="k">VAT No</span><span class="v">${esc(v.refs.vatNo)}</span></div><div><span class="k">Output Tax</span><span class="v">${money(v.outputTax)}</span></div><div><span class="k">Input Tax</span><span class="v">${money(v.inputTax)}</span></div><div><span class="k">Net VAT Payable</span><span class="v"><b>${money(v.vatPayable)}</b></span></div></div>`;
+    }
+    if ($('#emp201Body')) {
+      $('#emp201Body').innerHTML = `<div class="sub-grid"><div><span class="k">Period</span><span class="v">${e.from} → ${e.to}</span></div><div><span class="k">Employees</span><span class="v">${e.employeeCount}</span></div><div><span class="k">PAYE</span><span class="v">${money(e.paye)}</span></div><div><span class="k">UIF Total</span><span class="v">${money(e.uifEmployee + e.uifEmployer)}</span></div><div><span class="k">SDL</span><span class="v">${money(e.sdl)}</span></div><div><span class="k">Total Due</span><span class="v"><b>${money(e.total)}</b></span></div></div>`;
+    }
+    if ($('#irp6Body')) {
+      $('#irp6Body').innerHTML = `<div class="sub-grid"><div><span class="k">Profit YTD</span><span class="v">${money(p.profit)}</span></div><div><span class="k">Annualised</span><span class="v">${money(p.annualised)}</span></div><div><span class="k">Est. Annual Tax</span><span class="v">${money(p.annualTax)}</span></div><div><span class="k">1st / 2nd Payment</span><span class="v">${money(p.firstPeriod)} / ${money(p.secondPeriod)}</span></div></div>`;
+    }
+    if ($('#itr14Body')) {
+      $('#itr14Body').innerHTML = `<div class="sub-grid"><div><span class="k">Revenue</span><span class="v">${money(sumAmt(filterRange(state.incomes, from, to)))}</span></div><div><span class="k">Expenses</span><span class="v">${money(sumAmt(filterRange(state.expenses, from, to)))}</span></div><div><span class="k">Taxable Profit</span><span class="v">${money(profit)}</span></div><div><span class="k">Est. Tax</span><span class="v">${money(itrTax)}</span></div></div>`;
+    }
     renderFilingLog('#efilingFilings', {});
   }
 
   function renderLabour() {
     const u = computeUif(), r = computeRoe();
-    $('#labourKpis').innerHTML = `<div class="kpi"><div class="kpi-label">Employees</div><div class="kpi-value">${u.employeeCount}</div></div><div class="kpi"><div class="kpi-label">UIF Total</div><div class="kpi-value">${money0(u.totals.total)}</div></div><div class="kpi"><div class="kpi-label">Annual Earnings (ROE)</div><div class="kpi-value">${money0(r.totalEarnings)}</div></div>`;
-    $('#uifBody').innerHTML = `<div class="sub-grid"><div><span class="k">Employee 1%</span><span class="v">${money(u.totals.employee)}</span></div><div><span class="k">Employer 1%</span><span class="v">${money(u.totals.employer)}</span></div><div><span class="k">Total UIF</span><span class="v"><b>${money(u.totals.total)}</b></span></div></div>`;
-    $('#roeBody').innerHTML = `<div class="sub-grid"><div><span class="k">Tax Year</span><span class="v">${r.from} → ${r.to}</span></div><div><span class="k">Employees</span><span class="v">${money(r.employeeEarnings)}</span></div><div><span class="k">Directors</span><span class="v">${money(r.directorEarnings)}</span></div><div><span class="k">Total Earnings</span><span class="v"><b>${money(r.totalEarnings)}</b></span></div></div>`;
-   const hasLgsNo   = !!state.company.lgsNumber;
-const hasLgsDate = !!state.company.lgsExpiry;
-const lgsDays    = hasLgsDate ? daysUntil(state.company.lgsExpiry) : null;
 
-let lgsOk = false;
-let lgsTitle = '⚠ Missing Letter of Good Standing';
-let lgsDetail = 'Enter your LGS number and expiry date above.';
+    if ($('#labourKpis')) {
+      $('#labourKpis').innerHTML = `<div class="kpi"><div class="kpi-label">Employees</div><div class="kpi-value">${u.employeeCount}</div></div><div class="kpi"><div class="kpi-label">UIF Total</div><div class="kpi-value">${money0(u.totals.total)}</div></div><div class="kpi"><div class="kpi-label">Annual Earnings (ROE)</div><div class="kpi-value">${money0(r.totalEarnings)}</div></div>`;
+    }
 
-if (hasLgsNo && hasLgsDate) {
-  if (lgsDays < 0) {
-    lgsTitle = '⚠ Letter of Good Standing expired';
-    lgsDetail = `${state.company.lgsNumber} — expired ${state.company.lgsExpiry}`;
-  } else if (lgsDays <= 30) {
-    lgsOk = true;
-    lgsTitle = `⚠ LGS expires in ${lgsDays} day(s)`;
-    lgsDetail = `${state.company.lgsNumber} — expires ${state.company.lgsExpiry}`;
-  } else {
-    lgsOk = true;
-    lgsTitle = '✓ Letter of Good Standing valid';
-    lgsDetail = `${state.company.lgsNumber} — expires ${state.company.lgsExpiry} (${lgsDays} days left)`;
+    if ($('#uifBody')) {
+      $('#uifBody').innerHTML = `<div class="sub-grid"><div><span class="k">Employee 1%</span><span class="v">${money(u.totals.employee)}</span></div><div><span class="k">Employer 1%</span><span class="v">${money(u.totals.employer)}</span></div><div><span class="k">Total UIF</span><span class="v"><b>${money(u.totals.total)}</b></span></div></div>`;
+    }
+
+    if ($('#roeBody')) {
+      $('#roeBody').innerHTML = `<div class="sub-grid"><div><span class="k">Tax Year</span><span class="v">${r.from} → ${r.to}</span></div><div><span class="k">Employees</span><span class="v">${money(r.employeeEarnings)}</span></div><div><span class="k">Directors</span><span class="v">${money(r.directorEarnings)}</span></div><div><span class="k">Total Earnings</span><span class="v"><b>${money(r.totalEarnings)}</b></span></div></div>`;
+    }
+
+    const hasLgsNo = !!state.company.lgsNumber;
+    const hasLgsDate = !!state.company.lgsExpiry;
+    const lgsDays = hasLgsDate ? daysUntil(state.company.lgsExpiry) : null;
+
+    let lgsOk = false;
+    let lgsTitle = '⚠ Missing Letter of Good Standing';
+    let lgsDetail = 'Enter your LGS number and expiry date above.';
+
+    if (hasLgsNo && hasLgsDate) {
+      if (lgsDays < 0) {
+        lgsTitle = '⚠ Letter of Good Standing expired';
+        lgsDetail = `${state.company.lgsNumber} — expired ${state.company.lgsExpiry}`;
+      } else if (lgsDays <= 30) {
+        lgsOk = true;
+        lgsTitle = `⚠ LGS expires in ${lgsDays} day(s)`;
+        lgsDetail = `${state.company.lgsNumber} — expires ${state.company.lgsExpiry}`;
+      } else {
+        lgsOk = true;
+        lgsTitle = '✓ Letter of Good Standing valid';
+        lgsDetail = `${state.company.lgsNumber} — expires ${state.company.lgsExpiry} (${lgsDays} days left)`;
+      }
+    } else if (hasLgsNo) {
+      lgsTitle = '⚠ LGS expiry date missing';
+      lgsDetail = `LGS ${state.company.lgsNumber} — add expiry date above.`;
+    } else if (hasLgsDate) {
+      lgsTitle = '⚠ LGS number missing';
+      lgsDetail = `Expiry ${state.company.lgsExpiry} — add LGS number above.`;
+    }
+
+    if ($('#lgsStatus')) {
+      $('#lgsStatus').innerHTML = `
+        <div class="bs-check ${lgsOk && lgsDays > 30 ? 'ok' : 'warn'}">
+          <div class="bs-check-row">
+            <b>${esc(lgsTitle)}</b>
+            <span>${esc(lgsDetail)}</span>
+          </div>
+        </div>`;
+    }
+
+    renderFilingLog('#labourFilings', {
+      filter: f => f.type === 'UIF' || f.type === 'COIDA-ROE',
+      limit: 10,
+      showKpis: false
+    });
+
+    // ✅ Render the auto-filled W.As.8 preview
+    renderRoePreview();
   }
-} else if (hasLgsNo) {
-  lgsTitle = '⚠ LGS expiry date missing';
-  lgsDetail = `LGS ${state.company.lgsNumber} — add expiry date above.`;
-} else if (hasLgsDate) {
-  lgsTitle = '⚠ LGS number missing';
-  lgsDetail = `Expiry ${state.company.lgsExpiry} — add LGS number above.`;
-}
 
-$('#lgsStatus').innerHTML = `
-  <div class="bs-check ${lgsOk && lgsDays > 30 ? 'ok' : 'warn'}">
-    <div class="bs-check-row">
-      <b>${esc(lgsTitle)}</b>
-      <span>${esc(lgsDetail)}</span>
-    </div>
-  </div>`;
-    renderFilingLog('#labourFilings', { filter: f => f.type === 'UIF' || f.type === 'COIDA-ROE', limit: 10, showKpis: false });
+  function numberToWords(numValue) {
+    let n = Math.round(numValue);
+    if (n <= 0) return 'Zero Rand';
+    const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+    const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+    const scales = ['', 'Thousand', 'Million', 'Billion'];
+    let words = '';
+    let i = 0;
+    while (n > 0) {
+      const chunk = n % 1000;
+      if (chunk) {
+        let chunkWords = '';
+        let c = chunk;
+        if (c >= 100) {
+          chunkWords += ones[Math.floor(c / 100)] + ' Hundred ';
+          c %= 100;
+        }
+        if (c >= 20) {
+          chunkWords += tens[Math.floor(c / 10)] + ' ';
+          c %= 10;
+        }
+        if (c > 0) chunkWords += ones[c] + ' ';
+        words = (chunkWords + scales[i] + ' ' + words).trim();
+      }
+      n = Math.floor(n / 1000);
+      i++;
+    }
+    return words.trim() + ' Rand Only';
   }
+
   function buildRoeHtml() {
     const c = (state && state.company) || {};
     const coidaRef = c.coidaRef || '—';
@@ -1390,6 +1468,7 @@ $('#lgsStatus').innerHTML = `
     const employees = emps.filter(e => !e.isDirector);
     const directors = emps.filter(e => e.isDirector);
 
+    // COIDA annual earnings cap: R668,000 per employee/director (2026/2027)
     const CAP = 668000;
     let totalEmpEarnings = 0;
     let totalDirEarnings = 0;
@@ -1521,133 +1600,17 @@ $('#lgsStatus').innerHTML = `
       </div>
     `;
   }
-   
+
+  function renderRoePreview() {
+    const el = document.getElementById('roePreview');
+    if (!el || !state) return;
+    el.innerHTML = buildRoeHtml();
+  }
+
   function printRoeDoc() {
     const html = buildRoeHtml();
     printHtml(`<div class="print-doc">${html}</div>`);
   }
-function renderRoePreview() {
-  const el = document.getElementById('roePreview');
-  if (!el || !state) return;
-
-  const c = state.company || {};
-  const coidaRef = c.coidaRef || '—';
-  const lgsNo = c.lgsNumber || '—';
-  const industry = c.industryCode || '—';
-
-  // Assessment year (current: 1 March 2026 to 28 Feb 2027)
-  const now = new Date();
-  const year = now.getMonth() >= 2 ? now.getFullYear() : now.getFullYear() - 1;
-  const assessmentYear = `${year}/${year + 1}`;
-  const startDate = `01 March ${year}`;
-  const endDate = `28 February ${year + 1}`;
-
-  // Employees split into employees vs directors
-  const emps = state.employees || [];
-  const employees = emps.filter(e => !e.isDirector);
-  const directors = emps.filter(e => e.isDirector);
-
-  // Cap per employee: R668,000 per annum (2026/2027)
-  const CAP = 668000;
-  const capMonthly = CAP / 12;
-
-  // Monthly breakdown (simplified — assumes constant gross for the year)
-  const months = ['Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb'];
-
-  let totalEmpEarnings = 0;
-  let totalDirEarnings = 0;
-
-  // Calculate per month using employee gross, capped
-  const monthlyEmp = employees.map(e => {
-    const capped = Math.min(num(e.gross) * 12, CAP);
-    totalEmpEarnings += capped;
-    return { count: 1, earnings: capped / 12 };
-  });
-
-  const monthlyDir = directors.map(e => {
-    const capped = Math.min(num(e.gross) * 12, CAP);
-    totalDirEarnings += capped;
-    return { count: 1, earnings: capped / 12 };
-  });
-
-  const empMonthlyTotal = monthlyEmp.reduce((a, x) => a + x.earnings, 0);
-  const dirMonthlyTotal = monthlyDir.reduce((a, x) => a + x.earnings, 0);
-  const grandTotal = totalEmpEarnings + totalDirEarnings;
-
-  // Build read-only form
-  el.innerHTML = `
-    <div style="font-family: system-ui, sans-serif; max-width: 1000px;">
-      <div style="text-align:center; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 16px;">
-        <h2 style="margin:0; font-size:18px;">DEPARTMENT OF EMPLOYMENT AND LABOUR</h2>
-        <div style="font-size:12px; color:#475569;">REPUBLIC OF SOUTH AFRICA</div>
-        <div style="font-size:14px; font-weight:700; margin-top:4px;">RETURN OF EARNINGS (W.As.8)</div>
-        <div style="font-size:12px;">COIDA, 1993 (Act 130 of 1993) Section 82(1)</div>
-        <div style="font-size:12px; margin-top:4px;">Assessment Period: ${startDate} – ${endDate}</div>
-      </div>
-
-      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:14px; font-size:12px;">
-        <div><b>Reference/CA Number:</b> ${esc(coidaRef)}</div>
-        <div><b>Industry Code:</b> ${esc(industry)}</div>
-        <div><b>Letter of Good Standing:</b> ${esc(lgsNo)}</div>
-        <div><b>Date of Issue:</b> ${todayISO()}</div>
-      </div>
-
-      <div style="font-weight:700; background:#f1f5f9; padding:6px 10px; margin-bottom:10px;">PART 1: EMPLOYER PARTICULARS</div>
-      <table style="width:100%; border-collapse:collapse; font-size:12px; margin-bottom:16px;">
-        <tbody>
-          <tr><td style="padding:4px; border:1px solid #cbd5e1; width:35%;"><b>1.1 Co/CC Name</b></td><td style="padding:4px; border:1px solid #cbd5e1;">${esc(c.name || '—')}</td></tr>
-          <tr><td style="padding:4px; border:1px solid #cbd5e1;"><b>1.3 Co/CC Number</b></td><td style="padding:4px; border:1px solid #cbd5e1;">${esc(c.regNo || '—')}</td></tr>
-          <tr><td style="padding:4px; border:1px solid #cbd5e1;"><b>1.5 UIF Registration No.</b></td><td style="padding:4px; border:1px solid #cbd5e1;">${esc(c.uifRegNo || c.uifRef || '—')}</td></tr>
-          <tr><td style="padding:4px; border:1px solid #cbd5e1;"><b>1.6 Postal Address</b></td><td style="padding:4px; border:1px solid #cbd5e1;">${esc(c.address || '—')}</td></tr>
-          <tr><td style="padding:4px; border:1px solid #cbd5e1;"><b>1.8 Telephone</b></td><td style="padding:4px; border:1px solid #cbd5e1;">${esc(c.phone || '—')}</td></tr>
-          <tr><td style="padding:4px; border:1px solid #cbd5e1;"><b>1.11 Email</b></td><td style="padding:4px; border:1px solid #cbd5e1;">${esc(c.email || '—')}</td></tr>
-        </tbody>
-      </table>
-
-      <div style="font-weight:700; background:#f1f5f9; padding:6px 10px; margin-bottom:10px;">PART 2: DECLARATION OF EARNINGS (${assessmentYear})</div>
-      <p style="font-size:11px; color:#475569;">Earnings are capped at <b>${money(CAP)}</b> per employee/director per annum in terms of COIDA.</p>
-      <table style="width:100%; border-collapse:collapse; font-size:12px;">
-        <thead>
-          <tr style="background:#e2e8f0;">
-            <th style="padding:6px; border:1px solid #cbd5e1;">Month</th>
-            <th style="padding:6px; border:1px solid #cbd5e1;">Employees (Count)</th>
-            <th style="padding:6px; border:1px solid #cbd5e1;">Employees Earnings</th>
-            <th style="padding:6px; border:1px solid #cbd5e1;">Directors (Count)</th>
-            <th style="padding:6px; border:1px solid #cbd5e1;">Directors Earnings</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${months.map((m, i) => `
-            <tr>
-              <td style="padding:4px; border:1px solid #cbd5e1;">${m}</td>
-              <td style="padding:4px; border:1px solid #cbd5e1; text-align:right;">${employees.length}</td>
-              <td style="padding:4px; border:1px solid #cbd5e1; text-align:right;">${money(empMonthlyTotal)}</td>
-              <td style="padding:4px; border:1px solid #cbd5e1; text-align:right;">${directors.length}</td>
-              <td style="padding:4px; border:1px solid #cbd5e1; text-align:right;">${money(dirMonthlyTotal)}</td>
-            </tr>
-          `).join('')}
-          <tr style="font-weight:700; background:#f8fafc;">
-            <td style="padding:4px; border:1px solid #cbd5e1;">Total</td>
-            <td style="padding:4px; border:1px solid #cbd5e1; text-align:right;">—</td>
-            <td style="padding:4px; border:1px solid #cbd5e1; text-align:right;">${money(totalEmpEarnings)}</td>
-            <td style="padding:4px; border:1px solid #cbd5e1; text-align:right;">—</td>
-            <td style="padding:4px; border:1px solid #cbd5e1; text-align:right;">${money(totalDirEarnings)}</td>
-          </tr>
-        </tbody>
-      </table>
-
-      <div style="margin-top:12px; padding:10px; background:#f0fdf6; border:1px solid #bbf7d0; border-radius:8px;">
-        <b>GRAND TOTAL OF EARNINGS (${assessmentYear}):</b>
-        <div style="font-size:18px; font-weight:800; margin-top:4px;">${money(grandTotal)}</div>
-        <div style="font-size:11px; color:#475569;">Words: ${esc(numberToWords(grandTotal))}</div>
-      </div>
-
-      <div style="margin-top:14px; font-size:11px; color:#64748b;">
-        <b>Declaration:</b> I confirm that the above earnings are accurate and correct.
-      </div>
-    </div>
-  `;
-}
   function renderSettings() {
 $$('[data-setting]').forEach(el => {
   const handler = () => {
