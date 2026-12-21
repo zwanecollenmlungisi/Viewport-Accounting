@@ -1374,13 +1374,163 @@ $('#lgsStatus').innerHTML = `
   </div>`;
     renderFilingLog('#labourFilings', { filter: f => f.type === 'UIF' || f.type === 'COIDA-ROE', limit: 10, showKpis: false });
   }
+  function buildRoeHtml() {
+    const c = (state && state.company) || {};
+    const coidaRef = c.coidaRef || '—';
+    const lgsNo = c.lgsNumber || '—';
+    const industry = c.industryCode || '—';
+
+    const now = new Date();
+    const year = now.getMonth() >= 2 ? now.getFullYear() : now.getFullYear() - 1;
+    const assessmentYear = `${year}/${year + 1}`;
+    const startDate = `01 March ${year}`;
+    const endDate = `28 February ${year + 1}`;
+
+    const emps = (state && state.employees) || [];
+    const employees = emps.filter(e => !e.isDirector);
+    const directors = emps.filter(e => e.isDirector);
+
+    const CAP = 668000;
+    let totalEmpEarnings = 0;
+    let totalDirEarnings = 0;
+
+    employees.forEach(e => { totalEmpEarnings += Math.min(num(e.gross) * 12, CAP); });
+    directors.forEach(e => { totalDirEarnings += Math.min(num(e.gross) * 12, CAP); });
+
+    const empMonthly = totalEmpEarnings / 12;
+    const dirMonthly = totalDirEarnings / 12;
+    const grandTotal = totalEmpEarnings + totalDirEarnings;
+    const months = ['Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb'];
+
+    const monthlyRows = months.map(m => `
+      <tr>
+        <td style="padding:4px 6px;border:1px solid #94a3b8;">${m}</td>
+        <td style="padding:4px 6px;border:1px solid #94a3b8;text-align:right;">${employees.length}</td>
+        <td style="padding:4px 6px;border:1px solid #94a3b8;text-align:right;">${money(empMonthly)}</td>
+        <td style="padding:4px 6px;border:1px solid #94a3b8;text-align:right;">${directors.length}</td>
+        <td style="padding:4px 6px;border:1px solid #94a3b8;text-align:right;">${money(dirMonthly)}</td>
+      </tr>
+    `).join('');
+
+    return `
+      <div style="font-family:Arial,Helvetica,sans-serif;color:#000;background:#fff;padding:10px;font-size:11px;line-height:1.4;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #000;padding-bottom:8px;margin-bottom:10px;">
+          <div>
+            <div style="font-size:15px;font-weight:800;">DEPARTMENT OF EMPLOYMENT AND LABOUR</div>
+            <div style="font-size:12px;font-weight:700;">REPUBLIC OF SOUTH AFRICA</div>
+            <div style="margin-top:6px;font-weight:700;">COIDA, 1993 (Act 130 of 1993) Section 82(1)</div>
+          </div>
+          <div style="text-align:right;">
+            <div style="font-size:16px;font-weight:800;">RETURN OF EARNINGS</div>
+            <div style="font-size:13px;font-weight:700;">W.As. 8</div>
+            <div style="margin-top:4px;">Assessment Period: <b>${startDate} – ${endDate}</b></div>
+            <div>Date of Issue: <b>${todayISO()}</b></div>
+          </div>
+        </div>
+
+        <table style="width:100%;border-collapse:collapse;margin-bottom:12px;font-size:11px;">
+          <tbody>
+            <tr>
+              <td style="padding:4px 6px;border:1px solid #94a3b8;"><b>Reference / CA Number</b></td>
+              <td style="padding:4px 6px;border:1px solid #94a3b8;">${esc(coidaRef)}</td>
+              <td style="padding:4px 6px;border:1px solid #94a3b8;"><b>Industry Code</b></td>
+              <td style="padding:4px 6px;border:1px solid #94a3b8;">${esc(industry)}</td>
+            </tr>
+            <tr>
+              <td style="padding:4px 6px;border:1px solid #94a3b8;"><b>Letter of Good Standing</b></td>
+              <td style="padding:4px 6px;border:1px solid #94a3b8;">${esc(lgsNo)}</td>
+              <td style="padding:4px 6px;border:1px solid #94a3b8;"><b>LGS Expiry</b></td>
+              <td style="padding:4px 6px;border:1px solid #94a3b8;">${esc(c.lgsExpiry || '—')}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div style="font-weight:800;background:#e2e8f0;padding:5px 8px;border:1px solid #94a3b8;margin-bottom:6px;">PART 1: EMPLOYER PARTICULARS</div>
+        <table style="width:100%;border-collapse:collapse;margin-bottom:12px;font-size:11px;">
+          <tbody>
+            <tr><td style="padding:4px 6px;border:1px solid #94a3b8;width:35%;"><b>1.1 Co/CC Registration name</b></td><td style="padding:4px 6px;border:1px solid #94a3b8;">${esc(c.name || '—')}</td></tr>
+            <tr><td style="padding:4px 6px;border:1px solid #94a3b8;"><b>1.3 Co or CC number</b></td><td style="padding:4px 6px;border:1px solid #94a3b8;">${esc(c.regNo || '—')}</td></tr>
+            <tr><td style="padding:4px 6px;border:1px solid #94a3b8;"><b>1.5 Unemployment Insurance no.</b></td><td style="padding:4px 6px;border:1px solid #94a3b8;">${esc(c.uifRegNo || c.uifRef || '—')}</td></tr>
+            <tr><td style="padding:4px 6px;border:1px solid #94a3b8;"><b>1.6 / 1.7 Postal / Physical address</b></td><td style="padding:4px 6px;border:1px solid #94a3b8;">${esc(c.address || '—')}</td></tr>
+            <tr><td style="padding:4px 6px;border:1px solid #94a3b8;"><b>1.8 Telephone number</b></td><td style="padding:4px 6px;border:1px solid #94a3b8;">${esc(c.phone || '—')}</td></tr>
+            <tr><td style="padding:4px 6px;border:1px solid #94a3b8;"><b>1.11 E-Mail address</b></td><td style="padding:4px 6px;border:1px solid #94a3b8;">${esc(c.email || '—')}</td></tr>
+            <tr><td style="padding:4px 6px;border:1px solid #94a3b8;"><b>1.12 Particulars of operation</b></td><td style="padding:4px 6px;border:1px solid #94a3b8;">${esc(c.industryCode || 'Business operations')}</td></tr>
+            <tr><td style="padding:4px 6px;border:1px solid #94a3b8;"><b>1.13 Status of business</b></td><td style="padding:4px 6px;border:1px solid #94a3b8;">Ongoing</td></tr>
+          </tbody>
+        </table>
+
+        <div style="font-weight:800;background:#e2e8f0;padding:5px 8px;border:1px solid #94a3b8;margin-bottom:6px;">PART 2: DECLARATION OF EARNINGS (${assessmentYear})</div>
+        <p style="margin:0 0 6px;font-size:10.5px;">Maximum earnings per employee/director: <b>${money(CAP)}</b> per annum.</p>
+
+        <table style="width:100%;border-collapse:collapse;font-size:11px;margin-bottom:10px;">
+          <thead>
+            <tr style="background:#f1f5f9;">
+              <th style="padding:5px 6px;border:1px solid #94a3b8;text-align:left;">Month</th>
+              <th style="padding:5px 6px;border:1px solid #94a3b8;">Employees (Count)</th>
+              <th style="padding:5px 6px;border:1px solid #94a3b8;">Employees Earnings</th>
+              <th style="padding:5px 6px;border:1px solid #94a3b8;">Directors (Count)</th>
+              <th style="padding:5px 6px;border:1px solid #94a3b8;">Directors Earnings</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${monthlyRows}
+            <tr style="font-weight:800;background:#f8fafc;">
+              <td style="padding:4px 6px;border:1px solid #94a3b8;">Total</td>
+              <td style="padding:4px 6px;border:1px solid #94a3b8;text-align:right;">—</td>
+              <td style="padding:4px 6px;border:1px solid #94a3b8;text-align:right;">${money(totalEmpEarnings)}</td>
+              <td style="padding:4px 6px;border:1px solid #94a3b8;text-align:right;">—</td>
+              <td style="padding:4px 6px;border:1px solid #94a3b8;text-align:right;">${money(totalDirEarnings)}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <table style="width:100%;border-collapse:collapse;font-size:11px;margin-bottom:10px;">
+          <tbody>
+            <tr>
+              <td style="padding:6px;border:1px solid #94a3b8;width:45%;"><b>Grand Total of Earnings</b></td>
+              <td style="padding:6px;border:1px solid #94a3b8;font-size:14px;font-weight:800;">${money(grandTotal)}</td>
+            </tr>
+            <tr>
+              <td style="padding:6px;border:1px solid #94a3b8;"><b>State in words</b></td>
+              <td style="padding:6px;border:1px solid #94a3b8;">${esc(numberToWords(grandTotal))}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px;font-size:11px;">
+          <div style="border:1px solid #94a3b8;padding:8px;">
+            <div style="font-weight:800;margin-bottom:6px;">Declaration by Employer</div>
+            <div>Name: ${esc(c.accName || c.name || '—')}</div>
+            <div>Designation: Director / Owner</div>
+            <div>Date: ${todayISO()}</div>
+            <div>Telephone: ${esc(c.phone || '—')}</div>
+            <div>Email: ${esc(c.email || '—')}</div>
+          </div>
+          <div style="border:1px solid #94a3b8;padding:8px;">
+            <div style="font-weight:800;margin-bottom:6px;">Declaration by Agent / Payroll Administrator</div>
+            <div>Name: ${esc(c.accName || '—')}</div>
+            <div>Firm: ${esc(c.accFirm || '—')}</div>
+            <div>Designation: ${esc(c.accBody || '—')} / ${esc(c.accNumber || '—')}</div>
+            <div>Date: ${todayISO()}</div>
+          </div>
+        </div>
+
+        <div style="margin-top:10px;font-size:9.5px;color:#475569;border-top:1px solid #94a3b8;padding-top:6px;">
+          Submit online at <b>https://cfonline.labour.gov.za</b> or <b>www.labour.gov.za</b>.
+        </div>
+      </div>
+    `;
+  }
+
+  function renderRoePreview() {
+    const el = document.getElementById('roePreview');
+    if (!el || !state) return;
+    el.innerHTML = buildRoeHtml();
+  }
+
   function printRoeDoc() {
-    const preview = document.getElementById('roePreview')?.innerHTML || '';
-    if (!preview || preview.trim() === '') {
-      alert('No ROE preview to print. Make sure company details and payroll data are captured.');
-      return;
-    }
-    printHtml(`<div class="print-doc">${preview}</div>`);
+    const html = buildRoeHtml();
+    printHtml(`<div class="print-doc">${html}</div>`);
   }
 function renderRoePreview() {
   const el = document.getElementById('roePreview');
