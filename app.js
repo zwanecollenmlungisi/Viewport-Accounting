@@ -1950,6 +1950,8 @@ $$('[data-setting]').forEach(el => {
 
     $('#btnPrint')?.addEventListener('click', printReport);
     $('#btnLogout')?.addEventListener('click', doLogout);
+    $('#btnPrintRoe')?.addEventListener('click', printRoeDoc);
+    $('#btnRoePrint')?.addEventListener('click', printRoeDoc);
 
     $$('#granSeg button').forEach(b => b.addEventListener('click', () => {
       $$('#granSeg button').forEach(x => x.classList.remove('active'));
