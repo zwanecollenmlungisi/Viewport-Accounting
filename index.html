@@ -927,9 +927,24 @@
       <div class="card" id="teamCard">
         <h3>Team &amp; Collaboration <span class="muted">(Max 30)</span></h3>
         <form id="formInvite" class="form-grid" style="margin-bottom:16px">
-          <label style="grid-column: span 2;">Invite by Email<input type="email" name="email" placeholder="colleague@company.co.za" required></label>
-          <button class="btn primary" type="submit">Send Invite</button>
-        </form>
+       <form id="formInvite" class="form-grid" style="margin-bottom:16px">
+  <label style="grid-column: span 2;">Invite by Email
+    <input type="email" name="email" placeholder="accountant@firm.co.za" required>
+  </label>
+  <label>Role
+    <select name="role">
+      <option value="accountant">Accountant / Tax Practitioner</option>
+      <option value="bookkeeper">Bookkeeper</option>
+      <option value="partner">Partner / Director</option>
+      <option value="editor" selected>Team Member</option>
+      <option value="viewer">Viewer (read-only)</option>
+    </select>
+  </label>
+  <label style="grid-column: span 2;">Personal note (optional)
+    <textarea name="note" placeholder="e.g. Hi Sarah — please take over our monthly VAT201 and payroll from March." style="height:64px; resize:vertical"></textarea>
+  </label>
+  <button class="btn primary" type="submit">Send invitation</button>
+</form>
         <div class="table-wrap">
           <table id="tblTeam">
             <thead><tr><th>Email</th><th>Status</th><th>Role</th><th></th></tr></thead>
