@@ -958,6 +958,8 @@
         <h3>Accountant &amp; Review Details <span class="muted">(Printed on reports)</span></h3>
         <div class="form-grid">
           <label>Accountant Name<input data-setting="company.accName" placeholder="Jane Doe"></label>
+          <label>Auditor / Reviewer Name<input data-setting="company.auditorName" placeholder="e.g. Adele Smit">
+          <label>Designation / Qualification<input data-setting="company.auditorDesignation" placeholder="e.g. Chartered Accountant (SA) · Registered Auditor">        
           <label>Firm / Practice Name<input data-setting="company.accFirm" placeholder="Doe Accounting Inc."></label>
           <label>Professional Body
             <select data-setting="company.accBody">
@@ -970,6 +972,15 @@
             </select>
           </label>
           <label>Membership / Practice No.<input data-setting="company.accNumber" placeholder="12345678"></label>
+            <label>City / Place of Signature<input data-setting="company.auditorCity" placeholder="e.g. Cape Town">
+</label>
+<label>Report Date<input type="date" data-setting="company.reportDate">
+</label>
+<label>Company Secretary (if any)<input data-setting="company.secretaryName" placeholder="e.g. None / Name of Secretary">
+</label>
+<label style="grid-column: span 2;">Basis for Opinion / Compilation Note
+  <textarea data-setting="company.reportBasis" placeholder="e.g. In common with similar organisations, it is not feasible to institute accounting controls over cash collections prior to initial entry..." style="height:60px; resize:vertical"></textarea>
+</label>
           <label>Report Type
             <select data-setting="company.accReportType">
               <option value="Compilation Report">Compilation Report</option>
