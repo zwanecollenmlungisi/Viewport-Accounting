@@ -1622,8 +1622,6 @@
         </table>
       </div>
 
-    </div>`;
-
       <!-- PAGE 8: STATEMENT OF CHANGES IN EQUITY -->
       <div class="afs-page afs-break">
         ${afsPageHeader(c, 'Statement of Changes in Equity')}
