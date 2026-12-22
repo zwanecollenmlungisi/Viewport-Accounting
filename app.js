@@ -1273,6 +1273,384 @@
     const cells = [['Registered name', state.company.name || '—'], ['Org type', state.company.orgType], ['Reg no.', state.company.regNo || '—'], ['VAT no.', state.company.vatNo || '—'], ['Income tax ref.', state.company.taxId || '—'], ['Cash at end', money(cash)], ['Revenue', money(t.revenue)], ['Expenses', money(t.spend)], ['Profit', money(t.surplus)]];
     $('#snapshot').innerHTML = `<div class="snapshot-grid">${cells.map(([k, v]) => `<div class="snapshot-cell"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join('')}</div>`;
   }
+     function priorRangeOf(from, to) {
+    const f = parseISO(from), t = parseISO(to);
+    const pf = new Date(f.getFullYear() - 1, f.getMonth(), f.getDate());
+    const pt = new Date(t.getFullYear() - 1, t.getMonth(), t.getDate());
+    return { from: iso(pf), to: iso(pt) };
+  }
+
+  function afsPageHeader(c, title) {
+    const regLine = c.regNo ? `(Registration number: ${esc(c.regNo)})` : '';
+    return `<div class="afs-hdr">
+      <div style="font-size:15px;font-weight:800">${esc(c.name || 'Organization Name')}</div>
+      ${regLine ? `<div style="font-size:11.5px">${regLine}</div>` : ''}
+      <div style="font-size:11.5px">Financial Statements for the year ended ${esc(c.finYearEnd || fmtDate(getPeriodRange().to))}</div>
+    </div>`;
+  }
+
+  function buildAfsHtml(from, to) {
+    const c = state.company || {};
+    const cur = totalsForRange(from, to);
+    const pr = priorRangeOf(from, to);
+    const prior = totalsForRange(pr.from, pr.to);
+
+    const isNonProfit = ['npo', 'school', 'trust'].includes(c.orgType);
+    const isSchool = c.orgType === 'school';
+    const revLabel = isNonProfit ? (isSchool ? 'School fees & grants income' : 'Revenue / Donations & grants') : 'Revenue';
+
+    // ---- Assets & Liabilities ----
+    const assets = state.assets || [];
+    const ppeNbvCur = assets.reduce((a, x) => a + assetDepreciation(x, to).nbv, 0);
+    const ppeCostCur = assets.reduce((a, x) => a + num(x.cost), 0);
+    const ppeAccumCur = ppeCostCur - ppeNbvCur;
+
+    const ppeNbvPrior = assets.reduce((a, x) => a + assetDepreciation(x, pr.to).nbv, 0);
+
+    const cashCur = cashUpTo(to);
+    const cashPrior = cashUpTo(pr.to);
+
+    const otherNCACur = num(c.otherNonCurrentAssets);
+    const tradeRecCur = num(c.tradeReceivables);
+    const invCur = num(c.inventory);
+    const tradePayCur = num(c.tradePayables);
+    const loansCur = num(c.longTermLoans);
+    const defTaxCur = num(c.deferredTax);
+
+    const totalNonCurAssetsCur = ppeNbvCur + otherNCACur;
+    const totalCurAssetsCur = tradeRecCur + invCur + Math.max(0, cashCur);
+    const bankOverdraftCur = cashCur < 0 ? Math.abs(cashCur) : 0;
+    const totalAssetsCur = totalNonCurAssetsCur + totalCurAssetsCur;
+
+    const totalLiabilitiesCur = tradePayCur + loansCur + defTaxCur + bankOverdraftCur;
+
+    // Equity / Accumulated Fund
+    const priorProfit = prior.surplus;
+    const openingPriorStart = num(c.openingRetainedEarnings) - priorProfit;
+    const openingCurrentYear = num(c.openingRetainedEarnings);
+    const drawingsCur = (state.drawings || [])
+      .filter(d => d.date >= from && d.date <= to)
+      .reduce((a, d) => a + num(d.amount), 0);
+    const closingEquityCur = openingCurrentYear + cur.surplus - drawingsCur;
+    const totalEquityAndLiabCur = closingEquityCur + totalLiabilitiesCur;
+
+    // ---- Category breakdowns for Notes & Detailed IS ----
+    const revCat = new Map();
+    cur.incomes.forEach(x => revCat.set(x.category || 'General income', (revCat.get(x.category || 'General income') || 0) + num(x.amount)));
+    const expCat = new Map();
+    cur.expenses.forEach(x => expCat.set(x.category || 'General expenses', (expCat.get(x.category || 'General expenses') || 0) + num(x.amount)));
+
+    const revRows = [...revCat.entries()].map(([k, v]) => `<tr><td style="padding:3px 6px;border-bottom:1px solid #e2e8f0">${esc(k)}</td><td class="r" style="padding:3px 6px;border-bottom:1px solid #e2e8f0;text-align:right">${money(v)}</td></tr>`).join('');
+    const expRows = [...expCat.entries()].map(([k, v]) => `<tr><td style="padding:3px 6px;border-bottom:1px solid #e2e8f0">${esc(k)}</td><td class="r" style="padding:3px 6px;border-bottom:1px solid #e2e8f0;text-align:right">${money(v)}</td></tr>`).join('');
+    const ppeRows = assets.map(a => {
+      const dep = assetDepreciation(a, to);
+      return `<tr>
+        <td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">${esc(a.name)}</td>
+        <td style="padding:4px 6px;border-bottom:1px solid #e2e8f0;text-align:right">${money(a.cost)}</td>
+        <td style="padding:4px 6px;border-bottom:1px solid #e2e8f0;text-align:right">(${money(dep.accum)})</td>
+        <td style="padding:4px 6px;border-bottom:1px solid #e2e8f0;text-align:right">${money(dep.nbv)}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="4" style="padding:6px;text-align:center;color:#64748b">No assets registered</td></tr>';
+
+    // ---- Cash flow calc ----
+    const assetPurchases = assets.filter(a => a.date >= from && a.date <= to).reduce((a, x) => a + num(x.cost), 0);
+    const netCashMovement = cashCur - cashPrior;
+
+    // ---- General Information rows ----
+    const infoRows = [
+      ['Country of incorporation and domicile', c.country || 'South Africa'],
+      ['Nature of business and principal activities', c.natureOfBusiness || (isSchool ? 'Provision of basic education' : isNonProfit ? 'Non-profit charitable activities' : 'Business operations')],
+      ['Directors / Governing Body', c.directors || c.accName || '—'],
+      ['Business address', c.address || '—'],
+      ['Auditors / Accountant', `${c.accFirm || '—'} ${c.accName ? '(' + c.accName + ')' : ''}`.trim()],
+      ['Company / Entity registration number', c.regNo || '—'],
+      ...(isSchool ? [['EMIS Number', c.emisNo || '—']] : []),
+      ...(c.npoNo ? [['NPO / PBO Number', c.npoNo]] : []),
+      ['Tax reference number', c.taxId || '—'],
+      ['VAT registration number', c.vatNo || '—'],
+      ...(c.ncrNo ? [['NCR Registration No.', c.ncrNo]] : []),
+      ...(c.fspNo ? [['FSP License No.', c.fspNo]] : []),
+      ['Level of assurance', c.assuranceLevel || 'Compilation Report'],
+      ['Preparer', `${c.accName || 'Internal'} ${c.accBody ? '(' + c.accBody + ')' : ''} ${c.accNumber ? '· ' + c.accNumber : ''}`]
+    ];
+
+    return `
+    <div class="afs-doc">
+      <!-- PAGE 1: COVER -->
+      <div class="afs-page afs-cover">
+        <div style="margin-top:120px">
+          <h1 style="font-size:24px;font-weight:800;text-transform:uppercase;margin:0 0 6px">${esc(c.name || 'Organization Name')}</h1>
+          ${c.regNo ? `<div style="font-size:13px;margin-bottom:28px">(Registration number ${esc(c.regNo)})</div>` : '<div style="height:20px"></div>'}
+          ${isSchool && c.emisNo ? `<div style="font-size:13px;margin-bottom:12px"><b>EMIS Number:</b> ${esc(c.emisNo)}</div>` : ''}
+          <div style="font-size:20px;font-weight:700;margin-bottom:8px">Financial Statements</div>
+          <div style="font-size:14px;margin-bottom:44px">for the year ended ${esc(c.finYearEnd || fmtDate(to))}</div>
+
+          <div style="font-size:12.5px;line-height:1.6;margin-bottom:30px">
+            <b>These financial statements were prepared by:</b><br>
+            ${esc(c.accName || '—')}<br>
+            ${esc(c.accBody || '')}<br>
+            ${esc(c.accFirm || '')} ${c.accNumber ? '· ' + esc(c.accNumber) : ''}
+          </div>
+          <div style="font-size:12px;color:#334155">
+            ${esc(c.assuranceLevel || 'These financial statements have been compiled in accordance with IFRS for SMEs.')}
+          </div>
+        </div>
+      </div>
+
+      <!-- PAGE 2: GENERAL INFORMATION -->
+      <div class="afs-page afs-break">
+        ${afsPageHeader(c, 'General Information')}
+        <table style="width:100%;border-collapse:collapse;font-size:12px;margin-top:14px">
+          <tbody>
+            ${infoRows.map(([k, v]) => `<tr>
+              <td style="padding:6px 8px;border-bottom:1px solid #cbd5e1;width:38%;font-weight:600">${esc(k)}</td>
+              <td style="padding:6px 8px;border-bottom:1px solid #cbd5e1">${esc(v)}</td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+
+      <!-- PAGE 3: INDEX -->
+      <div class="afs-page afs-break">
+        ${afsPageHeader(c, 'Index')}
+        <p style="font-size:12px;margin-top:12px">The reports and statements set out below comprise the financial statements presented:</p>
+        <table style="width:100%;border-collapse:collapse;font-size:12px;margin-top:10px">
+          <thead><tr style="border-bottom:2px solid #0f172a"><th style="text-align:left;padding:5px 6px">Statement / Report</th><th style="text-align:right;padding:5px 6px">Page</th></tr></thead>
+          <tbody>
+            <tr><td style="padding:5px 6px">General Information</td><td style="text-align:right;padding:5px 6px">2</td></tr>
+            <tr><td style="padding:5px 6px">Index</td><td style="text-align:right;padding:5px 6px">3</td></tr>
+            <tr><td style="padding:5px 6px">${isNonProfit ? "Governing Body / Directors' Responsibilities and Approval" : "Directors' Responsibilities and Approval"}</td><td style="text-align:right;padding:5px 6px">4</td></tr>
+            <tr><td style="padding:5px 6px">Report of the ${isNonProfit ? 'Governing Body / Directors' : 'Directors'}</td><td style="text-align:right;padding:5px 6px">5</td></tr>
+            <tr><td style="padding:5px 6px">Statement of Financial Position</td><td style="text-align:right;padding:5px 6px">6</td></tr>
+            <tr><td style="padding:5px 6px">Statement of Comprehensive Income</td><td style="text-align:right;padding:5px 6px">7</td></tr>
+            <tr><td style="padding:5px 6px">Statement of Changes in Equity</td><td style="text-align:right;padding:5px 6px">8</td></tr>
+            <tr><td style="padding:5px 6px">Statement of Cash Flows</td><td style="text-align:right;padding:5px 6px">9</td></tr>
+            <tr><td style="padding:5px 6px">Accounting Policies</td><td style="text-align:right;padding:5px 6px">10</td></tr>
+            <tr><td style="padding:5px 6px">Notes to the Financial Statements</td><td style="text-align:right;padding:5px 6px">11</td></tr>
+            <tr><td style="padding:5px 6px;font-weight:700" colspan="2">Supplementary information (unaudited):</td></tr>
+            <tr><td style="padding:5px 6px">Detailed Income Statement</td><td style="text-align:right;padding:5px 6px">12</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- PAGE 4: RESPONSIBILITIES -->
+      <div class="afs-page afs-break">
+        ${afsPageHeader(c, `${isNonProfit ? "Governing Body / Directors'" : "Directors'"} Responsibilities and Approval`)}
+        <div style="font-size:11.5px;line-height:1.65;margin-top:14px">
+          <p>The ${isNonProfit ? 'governing body / directors' : 'directors'} are required by the applicable statutory framework to maintain adequate accounting records and are responsible for the content and integrity of the financial statements and related financial information included in this report. It is their responsibility to ensure that the financial statements fairly present the state of affairs of ${esc(c.name || 'the organization')} as at the end of the financial year and the results of its operations and cash flows for the period then ended, in conformity with the International Financial Reporting Standard for Small and Medium-sized Entities.</p>
+          <p>The financial statements are prepared in accordance with the International Financial Reporting Standard for Small and Medium-sized Entities and are based upon appropriate accounting policies consistently applied and supported by reasonable and prudent judgements and estimates.</p>
+          <p>The ${isNonProfit ? 'governing body' : 'directors'} acknowledge that they are ultimately responsible for the system of internal financial control established and place considerable importance on maintaining a strong control environment.</p>
+          <p>The ${isNonProfit ? 'governing body' : 'directors'} have reviewed the cash flow forecast and are satisfied that ${esc(c.name || 'the organization')} has adequate resources to continue in operational existence for the foreseeable future.</p>
+          <p>The financial statements set out on the following pages, which have been prepared on the going concern basis, were approved by the board and signed on its behalf by:</p>
+          <div style="margin-top:40px;display:grid;grid-template-columns:1fr 1fr;gap:40px">
+            <div><div style="border-bottom:1px solid #000;height:30px"></div><div style="font-size:11px;margin-top:4px">Governing Body Member / Director</div></div>
+            <div><div style="border-bottom:1px solid #000;height:30px"></div><div style="font-size:11px;margin-top:4px">Date / Place</div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- PAGE 5: DIRECTORS' / GOVERNING BODY REPORT -->
+      <div class="afs-page afs-break">
+        ${afsPageHeader(c, `${isNonProfit ? "Governing Body / Directors' Report" : "Directors' Report"}`)}
+        <div style="font-size:11.5px;line-height:1.65;margin-top:14px">
+          <p>1. <b>Nature of business / activities</b><br>${esc(c.natureOfBusiness || 'The organization conducts its principal activities within the Republic of South Africa.')}</p>
+          <p>2. <b>Review of financial results and activities</b><br>Full details of the financial position, results of operations and cash flows are set out in these financial statements. Total income for the period was <b>${money(cur.revenue)}</b> (prior year: ${money(prior.revenue)}) and total expenditure was <b>${money(cur.spend)}</b> (prior year: ${money(prior.spend)}), resulting in a ${cur.surplus >= 0 ? 'surplus' : 'deficit'} of <b>${money(cur.surplus)}</b>.</p>
+          <p>3. <b>${isNonProfit ? 'Capital / Accumulated Fund' : 'Share capital'}</b><br>There have been no changes to the authorised or issued share capital / accumulated fund during the year under review other than the results recorded in the Statement of Changes in Equity.</p>
+          <p>4. <b>${isNonProfit ? 'Governing Body / Directors' : 'Directors'}</b><br>The members / directors in office at the date of this report are: ${esc(c.directors || c.accName || '—')}.</p>
+          <p>5. <b>Events after the reporting period</b><br>The ${isNonProfit ? 'governing body' : 'directors'} are not aware of any material event which occurred after the reporting date and up to the date of this report.</p>
+          <p>6. <b>Going concern</b><br>The ${isNonProfit ? 'governing body' : 'directors'} believe that ${esc(c.name || 'the organization')} has adequate financial resources to continue in operation for the foreseeable future and accordingly the financial statements have been prepared on a going concern basis.</p>
+          <p>7. <b>Auditors / Accountant</b><br>${esc(c.accFirm || '—')} ${esc(c.accName || '')} ${esc(c.accReportType || '')}.</p>
+        </div>
+      </div>
+
+      <!-- PAGE 6: STATEMENT OF FINANCIAL POSITION -->
+      <div class="afs-page afs-break">
+        ${afsPageHeader(c, 'Statement of Financial Position')}
+        <div style="font-size:12.5px;font-weight:700;margin:8px 0 6px">Statement of Financial Position as at ${esc(fmtDate(to))}</div>
+        <table class="afs-table">
+          <thead>
+            <tr><th>Figures in Rand</th><th style="text-align:center;width:60px">Notes</th><th style="text-align:right;width:130px">${parseISO(to).getFullYear()}</th><th style="text-align:right;width:130px">${parseISO(pr.to).getFullYear()}</th></tr>
+          </thead>
+          <tbody>
+            <tr class="afs-sec"><td colspan="4"><b>ASSETS</b></td></tr>
+            <tr class="afs-sec"><td colspan="4"><b>Non-Current Assets</b></td></tr>
+            <tr><td>Property, plant and equipment</td><td style="text-align:center">2</td><td style="text-align:right">${money(ppeNbvCur)}</td><td style="text-align:right">${money(ppeNbvPrior)}</td></tr>
+            <tr><td>Other non-current financial assets</td><td></td><td style="text-align:right">${money(otherNCACur)}</td><td style="text-align:right">${money(otherNCACur)}</td></tr>
+            <tr class="afs-tot"><td></td><td></td><td style="text-align:right">${money(totalNonCurAssetsCur)}</td><td style="text-align:right">${money(ppeNbvPrior + otherNCACur)}</td></tr>
+
+            <tr class="afs-sec"><td colspan="4"><b>Current Assets</b></td></tr>
+            <tr><td>Trade and other receivables</td><td style="text-align:center">3</td><td style="text-align:right">${money(tradeRecCur)}</td><td style="text-align:right">${money(tradeRecCur)}</td></tr>
+            <tr><td>Inventory</td><td></td><td style="text-align:right">${money(invCur)}</td><td style="text-align:right">${money(invCur)}</td></tr>
+            <tr><td>Cash and cash equivalents</td><td style="text-align:center">4</td><td style="text-align:right">${money(Math.max(0, cashCur))}</td><td style="text-align:right">${money(Math.max(0, cashPrior))}</td></tr>
+            <tr class="afs-tot"><td></td><td></td><td style="text-align:right">${money(totalCurAssetsCur)}</td><td style="text-align:right">${money(tradeRecCur + invCur + Math.max(0, cashPrior))}</td></tr>
+            <tr class="afs-grand"><td><b>TOTAL ASSETS</b></td><td></td><td style="text-align:right"><b>${money(totalAssetsCur)}</b></td><td style="text-align:right"><b>${money(ppeNbvPrior + otherNCACur + tradeRecCur + invCur + Math.max(0, cashPrior))}</b></td></tr>
+
+            <tr class="afs-sec"><td colspan="4"><b>EQUITY AND LIABILITIES</b></td></tr>
+            <tr class="afs-sec"><td colspan="4"><b>${getTerm('equity')}</b></td></tr>
+            <tr><td>${getTerm('retained')}</td><td></td><td style="text-align:right">${money(closingEquityCur)}</td><td style="text-align:right">${money(openingCurrentYear)}</td></tr>
+
+            <tr class="afs-sec"><td colspan="4"><b>Liabilities</b></td></tr>
+            <tr class="afs-sec"><td colspan="4"><b>Non-Current Liabilities</b></td></tr>
+            <tr><td>Long-term loans</td><td style="text-align:center">5</td><td style="text-align:right">${money(loansCur)}</td><td style="text-align:right">${money(loansCur)}</td></tr>
+            <tr><td>Deferred tax liability</td><td></td><td style="text-align:right">${money(defTaxCur)}</td><td style="text-align:right">${money(defTaxCur)}</td></tr>
+
+            <tr class="afs-sec"><td colspan="4"><b>Current Liabilities</b></td></tr>
+            <tr><td>Trade and other payables</td><td style="text-align:center">6</td><td style="text-align:right">${money(tradePayCur)}</td><td style="text-align:right">${money(tradePayCur)}</td></tr>
+            <tr><td>Bank overdraft</td><td style="text-align:center">4</td><td style="text-align:right">${bankOverdraftCur ? money(bankOverdraftCur) : '-'}</td><td style="text-align:right">${cashPrior < 0 ? money(Math.abs(cashPrior)) : '-'}</td></tr>
+            <tr class="afs-tot"><td></td><td></td><td style="text-align:right">${money(tradePayCur + bankOverdraftCur)}</td><td style="text-align:right">${money(tradePayCur)}</td></tr>
+            <tr class="afs-grand"><td><b>TOTAL EQUITY AND LIABILITIES</b></td><td></td><td style="text-align:right"><b>${money(totalEquityAndLiabCur)}</b></td><td style="text-align:right"><b>${money(openingCurrentYear + tradePayCur + loansCur + defTaxCur)}</b></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- PAGE 7: STATEMENT OF COMPREHENSIVE INCOME -->
+      <div class="afs-page afs-break">
+        ${afsPageHeader(c, 'Statement of Comprehensive Income')}
+        <table class="afs-table">
+          <thead>
+            <tr><th>Figures in Rand</th><th style="text-align:center;width:60px">Notes</th><th style="text-align:right;width:130px">${parseISO(to).getFullYear()}</th><th style="text-align:right;width:130px">${parseISO(pr.to).getFullYear()}</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>${esc(revLabel)}</td><td style="text-align:center">7</td><td style="text-align:right">${money(cur.revenue)}</td><td style="text-align:right">${money(prior.revenue)}</td></tr>
+            <tr><td>Operating expenses</td><td style="text-align:center">8</td><td style="text-align:right">(${money(cur.spend)})</td><td style="text-align:right">(${money(prior.spend)})</td></tr>
+            <tr class="afs-tot"><td><b>Operating ${cur.surplus >= 0 ? 'surplus' : '(deficit)'}</b></td><td></td><td style="text-align:right"><b>${money(cur.surplus)}</b></td><td style="text-align:right"><b>${money(prior.surplus)}</b></td></tr>
+            <tr><td>Investment revenue</td><td style="text-align:center">9</td><td style="text-align:right">-</td><td style="text-align:right">-</td></tr>
+            <tr><td>Finance costs</td><td></td><td style="text-align:right">-</td><td style="text-align:right">-</td></tr>
+            <tr class="afs-grand"><td><b>${isNonProfit ? 'Surplus / (Deficit) for the year' : 'Profit / (Loss) for the year'}</b></td><td></td><td style="text-align:right"><b>${money(cur.surplus)}</b></td><td style="text-align:right"><b>${money(prior.surplus)}</b></td></tr>
+            <tr><td>Other comprehensive income</td><td></td><td style="text-align:right">-</td><td style="text-align:right">-</td></tr>
+            <tr class="afs-grand"><td><b>Total comprehensive ${cur.surplus >= 0 ? 'income' : 'loss'} for the year</b></td><td></td><td style="text-align:right"><b>${money(cur.surplus)}</b></td><td style="text-align:right"><b>${money(prior.surplus)}</b></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- PAGE 8: STATEMENT OF CHANGES IN EQUITY -->
+      <div class="afs-page afs-break">
+        ${afsPageHeader(c, 'Statement of Changes in Equity')}
+        <table class="afs-table">
+          <thead>
+            <tr><th>Figures in Rand</th><th style="text-align:right;width:150px">${getTerm('retained')}</th><th style="text-align:right;width:150px">Total ${getTerm('equity').toLowerCase()}</th></tr>
+          </thead>
+          <tbody>
+            <tr class="afs-tot"><td><b>Balance at 01 July ${parseISO(pr.from).getFullYear() - 1}</b></td><td style="text-align:right"><b>${money(openingPriorStart)}</b></td><td style="text-align:right"><b>${money(openingPriorStart)}</b></td></tr>
+            <tr><td>${isNonProfit ? 'Surplus / (Deficit)' : 'Profit / (Loss)'} for the year</td><td style="text-align:right">${money(prior.surplus)}</td><td style="text-align:right">${money(prior.surplus)}</td></tr>
+            <tr><td>Other comprehensive income</td><td style="text-align:right">-</td><td style="text-align:right">-</td></tr>
+            <tr class="afs-tot"><td><b>Total comprehensive ${prior.surplus >= 0 ? 'income' : 'loss'} for the year</b></td><td style="text-align:right"><b>${money(prior.surplus)}</b></td><td style="text-align:right"><b>${money(prior.surplus)}</b></td></tr>
+            <tr class="afs-grand"><td><b>Balance at 01 July ${parseISO(from).getFullYear()}</b></td><td style="text-align:right"><b>${money(openingCurrentYear)}</b></td><td style="text-align:right"><b>${money(openingCurrentYear)}</b></td></tr>
+            <tr><td>${isNonProfit ? 'Surplus / (Deficit)' : 'Profit / (Loss)'} for the year</td><td style="text-align:right">${money(cur.surplus)}</td><td style="text-align:right">${money(cur.surplus)}</td></tr>
+            <tr><td>Other comprehensive income</td><td style="text-align:right">-</td><td style="text-align:right">-</td></tr>
+            <tr class="afs-tot"><td><b>Total comprehensive ${cur.surplus >= 0 ? 'income' : 'loss'} for the year</b></td><td style="text-align:right"><b>${money(cur.surplus)}</b></td><td style="text-align:right"><b>${money(cur.surplus)}</b></td></tr>
+            <tr class="afs-grand"><td><b>Balance at ${esc(fmtDate(to))}</b></td><td style="text-align:right"><b>${money(closingEquityCur)}</b></td><td style="text-align:right"><b>${money(closingEquityCur)}</b></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- PAGE 9: STATEMENT OF CASH FLOWS -->
+      <div class="afs-page afs-break">
+        ${afsPageHeader(c, 'Statement of Cash Flows')}
+        <table class="afs-table">
+          <thead>
+            <tr><th>Figures in Rand</th><th style="text-align:center;width:60px">Notes</th><th style="text-align:right;width:130px">${parseISO(to).getFullYear()}</th><th style="text-align:right;width:130px">${parseISO(pr.to).getFullYear()}</th></tr>
+          </thead>
+          <tbody>
+            <tr class="afs-sec"><td colspan="4"><b>Cash flows from operating activities</b></td></tr>
+            <tr><td>Cash generated from / (used in) operations</td><td></td><td style="text-align:right">${money(cur.surplus)}</td><td style="text-align:right">${money(prior.surplus)}</td></tr>
+            <tr class="afs-tot"><td><b>Net cash from operating activities</b></td><td></td><td style="text-align:right"><b>${money(cur.surplus)}</b></td><td style="text-align:right"><b>${money(prior.surplus)}</b></td></tr>
+            <tr class="afs-sec"><td colspan="4"><b>Cash flows from investing activities</b></td></tr>
+            <tr><td>Purchase of property, plant and equipment</td><td style="text-align:center">2</td><td style="text-align:right">(${money(assetPurchases)})</td><td style="text-align:right">-</td></tr>
+            <tr class="afs-tot"><td><b>Net cash from investing activities</b></td><td></td><td style="text-align:right"><b>(${money(assetPurchases)})</b></td><td style="text-align:right"><b>-</b></td></tr>
+            <tr class="afs-sec"><td colspan="4"><b>Cash flows from financing activities</b></td></tr>
+            <tr><td>Drawings / financing movements</td><td></td><td style="text-align:right">(${money(drawingsCur)})</td><td style="text-align:right">-</td></tr>
+            <tr class="afs-grand"><td><b>Total cash movement for the year</b></td><td></td><td style="text-align:right"><b>${money(netCashMovement)}</b></td><td style="text-align:right"><b>${money(prior.surplus)}</b></td></tr>
+            <tr><td>Cash at the beginning of the year</td><td></td><td style="text-align:right">${money(cashPrior)}</td><td style="text-align:right">${money(cashPrior - prior.surplus)}</td></tr>
+            <tr class="afs-grand"><td><b>Total cash at end of the year</b></td><td style="text-align:center">4</td><td style="text-align:right"><b>${money(cashCur)}</b></td><td style="text-align:right"><b>${money(cashPrior)}</b></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- PAGE 10: ACCOUNTING POLICIES -->
+      <div class="afs-page afs-break">
+        ${afsPageHeader(c, 'Accounting Policies')}
+        <div style="font-size:11px;line-height:1.6;margin-top:10px">
+          <h4 style="margin:8px 0 4px">1. Basis of preparation and summary of significant accounting policies</h4>
+          <p>The financial statements have been prepared on a going concern basis in accordance with the International Financial Reporting Standard for Small and Medium-sized Entities (IFRS for SMEs). The financial statements have been prepared on the historical cost basis and are presented in South African Rands.</p>
+          <h4 style="margin:8px 0 4px">1.1 Property, plant and equipment</h4>
+          <p>Property, plant and equipment are initially measured at cost and subsequently stated at cost less accumulated depreciation and accumulated impairment losses. Depreciation is charged on a straight-line basis over the estimated useful lives of the assets to their residual values.</p>
+          <table style="width:70%;border-collapse:collapse;font-size:11px;margin:6px 0 10px">
+            <thead><tr><th style="text-align:left;border-bottom:1px solid #000;padding:3px 6px">Item</th><th style="text-align:left;border-bottom:1px solid #000;padding:3px 6px">Depreciation method</th><th style="text-align:left;border-bottom:1px solid #000;padding:3px 6px">Average useful life</th></tr></thead>
+            <tbody>
+              <tr><td style="padding:3px 6px">Furniture and fixtures</td><td style="padding:3px 6px">Straight line</td><td style="padding:3px 6px">3 – 6 years</td></tr>
+              <tr><td style="padding:3px 6px">Office / school equipment</td><td style="padding:3px 6px">Straight line</td><td style="padding:3px 6px">3 – 5 years</td></tr>
+              <tr><td style="padding:3px 6px">Motor vehicles / IT</td><td style="padding:3px 6px">Straight line</td><td style="padding:3px 6px">5 years</td></tr>
+            </tbody>
+          </table>
+          <h4 style="margin:8px 0 4px">1.2 Financial instruments</h4>
+          <p>Trade receivables, trade payables, loans and cash balances are measured at amortised cost using the effective interest method where applicable, or at undiscounted amounts where short-term.</p>
+          <h4 style="margin:8px 0 4px">1.3 Tax</h4>
+          <p>${isSchool ? 'The school operates as a tax-exempt educational institution in terms of section 10(1)(qA) of the Income Tax Act 58 of 1962.' : isNonProfit ? 'The entity is approved as a Public Benefit Organisation in terms of section 30 of the Income Tax Act, and receipts and accruals are exempt from income tax in terms of section 10(1)(nC).' : 'Current tax is provided for on taxable income at the prevailing statutory rate.'}</p>
+          <h4 style="margin:8px 0 4px">1.4 Leases</h4>
+          <p>Operating lease payments are recognised as an expense on a straight-line basis over the lease term.</p>
+          <h4 style="margin:8px 0 4px">1.5 Impairment of assets</h4>
+          <p>At each reporting date the organization assesses whether there is any indication that assets may be impaired. If any such indication exists, the recoverable amount is estimated and an impairment loss recognised where necessary.</p>
+          <h4 style="margin:8px 0 4px">1.6 Revenue / Income recognition</h4>
+          <p>Revenue is recognised when significant risks and rewards of ownership transfer or services are rendered and the amount can be measured reliably.</p>
+        </div>
+      </div>
+
+      <!-- PAGE 11: NOTES TO THE FINANCIAL STATEMENTS -->
+      <div class="afs-page afs-break">
+        ${afsPageHeader(c, 'Notes to the Financial Statements')}
+        <div style="font-size:11.5px;line-height:1.5;margin-top:10px">
+          <h4 style="margin:8px 0 4px">2. Property, plant and equipment</h4>
+          <table class="afs-table" style="font-size:11px">
+            <thead><tr><th>Asset</th><th style="text-align:right">Cost</th><th style="text-align:right">Accumulated depreciation</th><th style="text-align:right">Carrying value (NBV)</th></tr></thead>
+            <tbody>
+              ${ppeRows}
+              <tr class="afs-tot"><td><b>Total</b></td><td style="text-align:right"><b>${money(ppeCostCur)}</b></td><td style="text-align:right"><b>(${money(ppeAccumCur)})</b></td><td style="text-align:right"><b>${money(ppeNbvCur)}</b></td></tr>
+            </tbody>
+          </table>
+
+          <h4 style="margin:10px 0 4px">3. Trade and other receivables</h4>
+          <p>Trade receivables: <b>${money(tradeRecCur)}</b></p>
+
+          <h4 style="margin:10px 0 4px">4. Cash and cash equivalents</h4>
+          <p>Cash and cash equivalents at period end: <b>${money(cashCur)}</b></p>
+
+          <h4 style="margin:10px 0 4px">5. Non-current liabilities</h4>
+          <p>Long-term loans: <b>${money(loansCur)}</b> · Deferred tax: <b>${money(defTaxCur)}</b></p>
+
+          <h4 style="margin:10px 0 4px">6. Trade and other payables</h4>
+          <p>Trade payables: <b>${money(tradePayCur)}</b></p>
+
+          <h4 style="margin:10px 0 4px">7. ${esc(revLabel)}</h4>
+          <table class="afs-table" style="font-size:11px"><tbody>${revRows || '<tr><td style="padding:4px;color:#64748b">None recorded</td></tr>'}<tr class="afs-tot"><td><b>Total</b></td><td style="text-align:right"><b>${money(cur.revenue)}</b></td></tr></tbody></table>
+
+          <h4 style="margin:10px 0 4px">8. Operating expenses</h4>
+          <table class="afs-table" style="font-size:11px"><tbody>${expRows || '<tr><td style="padding:4px;color:#64748b">None recorded</td></tr>'}<tr class="afs-tot"><td><b>Total operating expenses</b></td><td style="text-align:right"><b>${money(cur.spend)}</b></td></tr></tbody></table>
+        </div>
+      </div>
+
+      <!-- PAGE 12: DETAILED INCOME STATEMENT (Supplementary) -->
+      <div class="afs-page afs-break">
+        ${afsPageHeader(c, 'Detailed Income Statement (Supplementary — Unaudited)')}
+        <div style="font-size:11.5px;margin-top:10px">
+          <table class="afs-table" style="font-size:11.5px">
+            <thead><tr><th>Figures in Rand</th><th style="text-align:right;width:150px">${parseISO(to).getFullYear()}</th></tr></thead>
+            <tbody>
+              <tr class="afs-sec"><td colspan="2"><b>INCOME / REVENUE</b></td></tr>
+              ${revRows || '<tr><td colspan="2" style="color:#64748b">No income recorded</td></tr>'}
+              <tr class="afs-tot"><td><b>Total Income</b></td><td style="text-align:right"><b>${money(cur.revenue)}</b></td></tr>
+
+              <tr class="afs-sec"><td colspan="2"><b>EXPENDITURE / OPERATING EXPENSES</b></td></tr>
+              ${expRows || '<tr><td colspan="2" style="color:#64748b">No expenses recorded</td></tr>'}
+              <tr class="afs-tot"><td><b>Total Expenditure</b></td><td style="text-align:right"><b>${money(cur.spend)}</b></td></tr>
+
+              <tr class="afs-grand"><td><b>NET ${cur.surplus >= 0 ? 'SURPLUS' : 'DEFICIT'} FOR THE PERIOD</b></td><td style="text-align:right"><b>${money(cur.surplus)}</b></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>`;
+  }
 
   function renderReports(from, to) {
     const { incomes, expenses, revenue, spend, surplus } = totalsForRange(from, to);
