@@ -1,6 +1,6 @@
 /* =====================================================================
    Viewport Accounting Tool — Complete Self-Contained Application
-   Copy this entire file into js/app.js
+   in the js/app.js
    ===================================================================== */
 (function () {
   'use strict';
