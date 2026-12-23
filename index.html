@@ -954,43 +954,68 @@
         </div>
       </div>
 
-      <div class="card">
-        <h3>Accountant &amp; Review Details <span class="muted">(Printed on reports)</span></h3>
-        <div class="form-grid">
-          <label>Accountant Name<input data-setting="company.accName" placeholder="Jane Doe"></label>
-          <label>Auditor / Reviewer Name<input data-setting="company.auditorName" placeholder="e.g. Adele Smit">
-          <label>Designation / Qualification<input data-setting="company.auditorDesignation" placeholder="e.g. Chartered Accountant (SA) · Registered Auditor">        
-          <label>Firm / Practice Name<input data-setting="company.accFirm" placeholder="Doe Accounting Inc."></label>
-          <label>Professional Body
-            <select data-setting="company.accBody">
-              <option value="SAICA">SAICA (Chartered Accountant)</option>
-              <option value="SAIPA">SAIPA (Professional Accountant)</option>
-              <option value="ACCA">ACCA</option>
-              <option value="CIMA">CIMA</option>
-              <option value="SAAA">SAAA (Southern African Institute)</option>
-              <option value="Other">Other / Bookkeeper</option>
-            </select>
-          </label>
-          <label>Membership / Practice No.<input data-setting="company.accNumber" placeholder="12345678"></label>
-          <label>City / Place of Signature<input data-setting="company.auditorCity" placeholder="e.g. Cape Town">
-          </label>
-          <label>Report Date<input type="date" data-setting="company.reportDate">
-          </label>
-          <label>Company Secretary (if any)<input data-setting="company.secretaryName" placeholder="e.g. None / Name of Secretary">
-          </label>
-          <label style="grid-column: span 2;">Basis for Opinion / Compilation Note<textarea data-setting="company.reportBasis" placeholder="e.g. In common with similar organisations, it is not feasible to institute accounting controls over cash collections prior to initial entry..." style="height:60px; resize:vertical"></textarea>
-          </label>
-          <label>Report Type
-            <select data-setting="company.accReportType">
-              <option value="Compilation Report">Compilation Report</option>
-              <option value="Independent Review Report">Independent Review Report</option>
-              <option value="Audit Report">Audit Report</option>
-              <option value="Management Accounts">Management Accounts Only</option>
-            </select>
-          </label>
-          <label style="grid-column: span 2;">Custom Opinion / Notes<textarea data-setting="company.accOpinion" placeholder="e.g. The financial statements have been compiled..." style="height:60px; resize:vertical;"></textarea></label>
-        </div>
-      </div>
+<div class="card">
+  <h3>Accountant &amp; Review Details <span class="muted">(Printed on reports)</span></h3>
+  <div class="form-grid">
+
+    <label>Accountant / Auditor Name
+      <input data-setting="company.accName" placeholder="e.g. Jane Doe / Adele Smit">
+    </label>
+
+    <label>Designation / Qualification
+      <input data-setting="company.accDesignation" placeholder="e.g. Chartered Accountant (SA) · Registered Auditor">
+    </label>
+
+    <label>Firm / Practice Name
+      <input data-setting="company.accFirm" placeholder="Doe Accounting Inc.">
+    </label>
+
+    <label>Professional Body
+      <select data-setting="company.accBody">
+        <option value="SAICA">SAICA (Chartered Accountant)</option>
+        <option value="SAIPA">SAIPA (Professional Accountant)</option>
+        <option value="ACCA">ACCA</option>
+        <option value="CIMA">CIMA</option>
+        <option value="SAAA">SAAA (Southern African Institute)</option>
+        <option value="Other">Other / Bookkeeper</option>
+      </select>
+    </label>
+
+    <label>Membership / Practice No.
+      <input data-setting="company.accNumber" placeholder="12345678">
+    </label>
+
+    <label>City / Place of Signature
+      <input data-setting="company.accCity" placeholder="e.g. Cape Town">
+    </label>
+
+    <label>Report Date
+      <input type="date" data-setting="company.accReportDate">
+    </label>
+
+    <label>Company Secretary (if any)
+      <input data-setting="company.accSecretary" placeholder="e.g. None / Name of Secretary">
+    </label>
+
+    <label>Report Type
+      <select data-setting="company.accReportType">
+        <option value="Compilation Report">Compilation Report</option>
+        <option value="Independent Review Report">Independent Review Report</option>
+        <option value="Audit Report">Audit Report</option>
+        <option value="Management Accounts">Management Accounts Only</option>
+      </select>
+    </label>
+
+    <label style="grid-column: span 2;">Basis for Opinion / Compilation Note
+      <textarea data-setting="company.accBasis" placeholder="e.g. In common with similar organisations, it is not feasible to institute accounting controls over cash collections prior to initial entry..." style="height:70px; resize:vertical"></textarea>
+    </label>
+
+    <label style="grid-column: 1 / -1;">Custom Opinion / Notes
+      <textarea data-setting="company.accOpinion" placeholder="e.g. The financial statements have been compiled in accordance with IFRS for SMEs..." style="height:70px; resize:vertical"></textarea>
+    </label>
+
+  </div>
+</div>
 
       <div class="card" id="teamCard">
         <h3>Team &amp; Collaboration <span class="muted">(Max 30)</span></h3>
