@@ -13,7 +13,7 @@
   const NB = '\u00A0';
 
   // Google Apps Script Web App URL (Deploy -> Manage deployments -> copy /exec URL)
-  const INVITE_MAIL_ENDPOINT = 'https://script.google.com/macros/s/PASTE_YOUR_DEPLOYMENT_ID_HERE/exec';
+  const INVITE_MAIL_ENDPOINT = 'https://script.google.com/macros/s/AKfycbwMtKCdlYLyQWoZ416BYoc6eVRxCLSqFtMLcxEvyimDbPxoFMGAUsKiVmmzYFyMDOfndw/exec';
   const APP_URL = window.location.origin + window.location.pathname.replace(/[^/]*$/, '');
 
   const ROLE_LABELS = {
