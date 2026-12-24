@@ -736,7 +736,81 @@
   let importRows = null, importHeaders = [];
   function handleCsvUpload(e) { const file = e.target.files?.[0]; if (!file) return; if (!window.Papa) { alert('PapaParse not loaded'); return; } window.Papa.parse(file, { header: true, skipEmptyLines: true, complete: res => { importHeaders = res.meta.fields || []; importRows = res.data || []; const opts = importHeaders.map(h => `<option value="${esc(h)}">${esc(h)}</option>`).join(''); $('#mapDate').innerHTML = opts; $('#mapDesc').innerHTML = opts; $('#mapAmount').innerHTML = opts; $('#mapAmount2').innerHTML = '<option value="">-- None --</option>' + opts; const guess = pats => importHeaders.find(h => pats.some(p => h.toLowerCase().includes(p))) || importHeaders[0]; $('#mapDate').value = guess(['date', 'datum']); $('#mapDesc').value = guess(['desc', 'narrat', 'ref']); $('#mapAmount').value = guess(['amount', 'value', 'debit']); $('#uploadStep').classList.add('hidden'); $('#mappingCard').classList.remove('hidden'); $('#previewHead').innerHTML = `<tr>${importHeaders.map(h => `<th>${esc(h)}</th>`).join('')}</tr>`; $('#previewBody').innerHTML = importRows.slice(0, 20).map(r => `<tr>${importHeaders.map(h => `<td>${esc(r[h])}</td>`).join('')}</tr>`).join(''); } }); }
   function parseAmt(v) { if (v == null) return NaN; let s = String(v).replace(/\s|\u00A0/g, '').replace(/^[R$]/, ''); if (/^\(.*\)$/.test(s)) s = '-' + s.slice(1, -1); const lc = s.lastIndexOf(','), ld = s.lastIndexOf('.'); if (lc > ld) s = s.replace(/\./g, '').replace(',', '.'); else s = s.replace(/,/g, ''); return parseFloat(s); }
-  function processImport() { if (!importRows) return; const cD = $('#mapDate').value, cDesc = $('#mapDesc').value, cA1 = $('#mapAmount').value, mode = $('#mapType').value; let incN = 0, expN = 0, bankChargesN = 0, incTotal = 0, expTotal = 0, bankChargesTotal = 0; importRows.forEach(r => { let d = String(r[cD] || '').trim(); const m = d.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/); if (m) d = `${m[3].length === 2 ? '20' + m[3] : m[3]}-${String(m[2]).padStart(2, '0')}-${String(m[1]).padStart(2, '0')}`; const amt = parseAmt(r[cA1]); if (!Number.isFinite(amt) || amt === 0) return; const desc = String(r[cDesc] || 'Imported'); const isBankCharge = /charge|fee|bank fee|service fee|monthly fee|card fee|admin fee|cash deposit fee/i.test(desc); const isInc = mode === 'income' ? true : mode === 'expense' ? false : (amt > 0 && !isBankCharge); const row = { id: uid(), date: d || todayISO(), desc, category: isBankCharge ? 'Bank Charges' : (isInc ? 'Imported Income' : 'Imported Expense'), amount: Math.abs(amt), vatCode: 'std', method: 'Bank CSV' }; if (isInc) { state.incomes.push(row); incN++; incTotal += Math.abs(amt); } else { state.expenses.push(row); expN++; expTotal += Math.abs(amt); if (isBankCharge) { bankChargesN++; bankChargesTotal += Math.abs(amt); } } }); saveState(); alert(`Bank CSV Import Summary:\n• Income: ${incN} rows — ${money(incTotal)}\n• Expenses: ${expN} rows — ${money(expTotal)}\n   (Bank Charges: ${bankChargesN} rows — ${money(bankChargesTotal)})`); cancelImport(); renderAll(); }
+    function processImport() {
+    if (!importRows) return;
+    const cD = $('#mapDate').value;
+    const cDesc = $('#mapDesc').value;
+    const cA1 = $('#mapAmount').value;
+    const mode = $('#mapType').value;
+
+    // If the preview table exists and user edited categories/types, read them; otherwise auto-classify
+    const previewRows = $$('#previewBody tr');
+    let incN = 0, expN = 0, bankChargesN = 0;
+    let incTotal = 0, expTotal = 0, bankChargesTotal = 0;
+
+    importRows.forEach((r, idx) => {
+      let d = String(r[cD] || '').trim();
+      const m = d.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+      if (m) {
+        d = `${m[3].length === 2 ? '20' + m[3] : m[3]}-${String(m[2]).padStart(2, '0')}-${String(m[1]).padStart(2, '0')}`;
+      }
+      const rawAmt = parseAmt(r[cA1]);
+      if (!Number.isFinite(rawAmt) || rawAmt === 0) return;
+
+      const desc = String(r[cDesc] || 'Imported transaction').trim();
+      const auto = classifyTransaction(desc, rawAmt);
+
+      // Check if user changed type/category in preview row
+      const tr = previewRows[idx];
+      const userType = tr?.querySelector('[data-imp-type]')?.value || '';
+      const userCat  = tr?.querySelector('[data-imp-cat]')?.value || '';
+      const include  = tr?.querySelector('[data-imp-inc]')?.checked ?? true;
+      if (!include) return;
+
+      let finalType = auto.type;
+      if (mode === 'income') finalType = 'income';
+      else if (mode === 'expense') finalType = 'expense';
+      else if (userType) finalType = userType;
+
+      const finalCat = userCat || (finalType === auto.type ? auto.category : (finalType === 'income' ? 'Sales' : 'Other Expenses'));
+      const absAmt = Math.abs(rawAmt);
+
+      const row = {
+        id: uid(),
+        date: d || todayISO(),
+        desc,
+        category: finalCat,
+        amount: absAmt,
+        vatCode: 'std',
+        method: 'Bank CSV',
+        bankType: finalType
+      };
+
+      if (finalType === 'bank_charge' || finalCat === 'Bank Charges') {
+        row.category = 'Bank Charges';
+        state.expenses.push(row);
+        expN++; bankChargesN++;
+        expTotal += absAmt; bankChargesTotal += absAmt;
+      } else if (finalType === 'income') {
+        state.incomes.push(row);
+        incN++; incTotal += absAmt;
+      } else {
+        state.expenses.push(row);
+        expN++; expTotal += absAmt;
+      }
+    });
+
+    saveState();
+    alert(
+      `Bank CSV Import Complete:\n` +
+      `• Income: ${incN} rows — ${money(incTotal)}\n` +
+      `• Expenses: ${expN} rows — ${money(expTotal)}\n` +
+      `   (Bank Charges: ${bankChargesN} rows — ${money(bankChargesTotal)})\n\n` +
+      `All categories have been distributed to Dashboard, Charts, VAT201, Tax & AFS.`
+    );
+    cancelImport();
+    renderAll();
+  }
   function cancelImport() { importRows = null; importHeaders = []; if ($('#csvFileInput')) $('#csvFileInput').value = ''; if ($('#mappingCard')) $('#mappingCard').classList.add('hidden'); if ($('#uploadStep')) $('#uploadStep').classList.remove('hidden'); }
 
   /* -------------------- PROFILE & AUDIT -------------------- */
