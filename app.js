@@ -18,6 +18,51 @@
   const CF_ONLINE_URL = 'https://cfonline.labour.gov.za';
   const UFILING_URL = 'https://ufiling.labour.gov.za/uif/';
 
+     /* -------------------- SA CHART OF ACCOUNTS & AUTO-CATEGORISATION -------------------- */
+  const INCOME_CATS = [
+    'Sales', 'Consulting', 'Design', 'School Fees', 'Donations & Grants',
+    'Investment Income', 'Rent Received', 'Other Income'
+  ];
+
+  const EXPENSE_CATS = [
+    'Rent', 'Utilities', 'Telephone & Internet', 'Software', 'Salaries & Wages',
+    'Bank Charges', 'Taxes & Statutory', 'Fuel & Travel', 'Travel',
+    'Supplies & Materials', 'Marketing', 'Insurance', 'Professional Fees',
+    'Repairs & Maintenance', 'Finance Costs', 'Depreciation', 'Other Expenses'
+  ];
+
+  const CATEGORY_RULES = [
+    { test: /(bank\s*(charge|fee)|service\s*fee|monthly\s*fee|card\s*fee|admin\s*fee|deposit\s*fee|immediate\s*payment\s*fee|cash\s*deposit\s*fee|maintenance\s*fee|overdraft\s*fee)/i, type: 'expense', category: 'Bank Charges' },
+    { test: /(eskom|city\s*power|electricity|water|rates|municipal|prepaid\s*electric|load\s*shedding|joburg\s*water|sanicor)/i, type: 'expense', category: 'Utilities' },
+    { test: /(telkom|vodacom|mtn|cell\s*c|rain|fibre|internet|airtime|data\s*bundle|vumatel|openserve|afrihost|webafrica)/i, type: 'expense', category: 'Telephone & Internet' },
+    { test: /(sars|paye|uif|sdl|vat\s*payment|provisional\s*tax|company\s*tax|efiling)/i, type: 'expense', category: 'Taxes & Statutory' },
+    { test: /(salary|salaries|wages|payroll|bonus|commission\s*paid)/i, type: 'expense', category: 'Salaries & Wages' },
+    { test: /(engen|shell|sasol|total|bp|fuel|petrol|diesel|garage|caltex|astron)/i, type: 'expense', category: 'Fuel & Travel' },
+    { test: /(uber|bolt|taxify|flight|airline|airways|hotel|accommodation|parking|e-toll|etoll|rental\s*car|gautrain)/i, type: 'expense', category: 'Travel' },
+    { test: /(rent|lease|landlord|property|office\s*rent)/i, type: 'expense', category: 'Rent' },
+    { test: /(takealot|makro|game|builders\s*warehouse|hardware|stationery|supplies|consumables|pna|incredible\s*connection|waltons)/i, type: 'expense', category: 'Supplies & Materials' },
+    { test: /(advert|google\s*ads|facebook|meta|marketing|promotion|social\s*media|instagram|tiktok|canva)/i, type: 'expense', category: 'Marketing' },
+    { test: /(insurance|assurance|santam|outsurance|old\s*mutual|hollard|miway|discovery\s*insure)/i, type: 'expense', category: 'Insurance' },
+    { test: /(accountant|audit|bookkeep|saipa|saica|consulting\s*fee|legal\s*fee|attorney|cipc|snyman)/i, type: 'expense', category: 'Professional Fees' },
+    { test: /(repair|maintenance|service\s*of|fix|plumber|electrician|handyman)/i, type: 'expense', category: 'Repairs & Maintenance' },
+    { test: /(interest\s*paid|finance\s*cost|loan\s*repayment|instalment|wesbank|mfc)/i, type: 'expense', category: 'Finance Costs' },
+    { test: /(aws|microsoft|google\s*workspace|zoom|slack|adobe|software|subscription|saas|xero|sage|pastel|openai)/i, type: 'expense', category: 'Software' },
+    { test: /(school\s*fees|tuition|learner|parent\s*payment|fees\s*received|aftercare)/i, type: 'income', category: 'School Fees' },
+    { test: /(donation|grant|funding|sponsor|subsidy|s18a|npo|lottery|department\s*of\s*education)/i, type: 'income', category: 'Donations & Grants' },
+    { test: /(interest\s*received|investment\s*income|dividend|unit\s*trust|fixed\s*deposit)/i, type: 'income', category: 'Investment Income' },
+    { test: /(rent\s*received|rental\s*income|tenant)/i, type: 'income', category: 'Rent Received' },
+    { test: /(client|invoice|customer|sales|consulting|retainer|fee\s*received|payment\s*received|deposit\s*from\s*customer|pos\s*deposit|card\s*settlement|yoco|snapscan|payfast)/i, type: 'income', category: 'Sales' }
+  ];
+
+  function classifyTransaction(desc, amount) {
+    const d = String(desc || '');
+    for (const r of CATEGORY_RULES) {
+      if (r.test.test(d)) return { type: r.type, category: r.category };
+    }
+    if (amount < 0) return { type: 'expense', category: 'Other Expenses' };
+    if (amount > 0) return { type: 'income', category: 'Other Income' };
+    return { type: 'expense', category: 'Other Expenses' };
+  }
   const ROLE_LABELS = {
     accountant: 'Accountant / Tax Practitioner',
     bookkeeper: 'Bookkeeper',
