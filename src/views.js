@@ -1,7 +1,7 @@
 // =====================================================================
 // views.js — every render* function + saveSettings/Profile handlers.
 // =====================================================================
-import { renderIncomeStatementTable, renderBalanceSheetTable, renderCashFlowTable } from './print.js';
+
 import {
   $, esc, fmtDate, iso, parseISO, todayISO, num, MONTHS, startOfWeek, isoWeekNum,
   getPeriodRange, syncPeriodInputs, showBanner, toast
