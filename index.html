@@ -10,6 +10,24 @@
 <link rel="stylesheet" href="auth.css">
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="print.css">
+
+<!-- Import map must be declared BEFORE any module script -->
+<script type="importmap">
+{
+  "imports": {
+    "./config.js": "./src/config.js",
+    "./utils.js": "./src/utils.js",
+    "./state.js": "./src/state.js",
+    "./runtime.js": "./src/runtime.js",
+    "./domain.js": "./src/domain.js",
+    "./persistence.js": "./src/persistence.js",
+    "./charts.js": "./src/charts.js",
+    "./print.js": "./src/print.js",
+    "./views.js": "./src/views.js",
+    "./app.js": "./src/app.js"
+  }
+}
+</script>
 </head>
 <body>
 
@@ -120,13 +138,12 @@
           <div class="step"><h3>Create your account</h3><p>Add your organization name, choose your entity type (Company, NPO, FSP), and you're in.</p></div>
           <div class="step"><h3>Capture your transactions</h3><p>Log income, expenses, assets, partners, suppliers and staff. Type straight into the cells.</p></div>
           <div class="step"><h3>Review and print</h3><p>Check the dashboard and tracking views, then print a full financial report with statements, registers, and tax summaries.</p></div>
-          <button id="themeToggle" class="theme-toggle" type="button"
-        aria-label="Switch theme">◐</button>
-          <div class="seg" id="themeToggle" role="group" aria-label="Theme">
-  <button type="button" data-theme-set="light">☀ Light</button>
-  <button type="button" data-theme-set="dark">☾ Dark</button>
-  <button type="button" data-theme-set="system">◐ Auto</button>
-</div>
+          <button id="themeToggle" class="theme-toggle" type="button" aria-label="Switch theme">◐</button>
+          <div class="seg" id="themeSeg" role="group" aria-label="Theme">
+            <button type="button" data-theme-set="light">☀ Light</button>
+            <button type="button" data-theme-set="dark">☾ Dark</button>
+            <button type="button" data-theme-set="system">◐ Auto</button>
+          </div>
         </div>
       </div>
     </section>
@@ -702,20 +719,14 @@
       <div class="card"><h3>Statement of comprehensive income</h3><div id="stmtIncome"></div></div>
       <div class="card"><h3>Statement of financial position (balance sheet)</h3><div id="stmtBalance"></div></div>
       <div class="card"><h3>Statement of cash flows</h3><div id="stmtCash"></div></div>
+      <div class="card">
+        <div class="card-head">
+          <h3>Annual Financial Statements (IFRS for SMEs)</h3>
+          <button class="btn primary sm" id="btnPrintAfs">🖨 Print full FS pack</button>
+        </div>
+        <div id="afsPack"></div>
+      </div>
       <div class="card"><h3>Bank Reconciliation Statement</h3><div id="stmtReconciliation"></div></div>
-      <section id="view-reports" class="view">
-  <div class="card">
-    <div class="card-head">
-      <h3>Annual Financial Statements (IFRS for SMEs)</h3>
-      <button class="btn primary sm" id="btnPrintAfs">🖨 Print full FS pack</button>
-    </div>
-    <div id="afsPack"></div>
-  </div>
-  <div class="card">
-    <h3>Bank Reconciliation Statement</h3>
-    <div id="stmtReconciliation"></div>
-  </div>
-</section>
     </section>
 
     <section id="view-tax" class="view">
@@ -842,7 +853,6 @@
         </div>
         <div id="lgsStatus" style="margin-top:14px"></div>
       </div>
-      
       <div class="card">
         <div class="card-head">
           <h3>Recent UIF &amp; COIDA filings</h3>
@@ -851,23 +861,17 @@
         <div id="labourFilings"></div>
       </div>
       <div class="card">
-  <div class="card-head">
-    <h3>COIDA Return of Earnings (W.As.8) — Auto-filled Preview</h3>
-    <div style="display:flex;gap:8px;flex-wrap:wrap">
-      <button class="btn sm primary" id="btnPrintRoe">🖨 Print W.As.8</button>
-      <a class="btn sm" href="https://cfonline.labour.gov.za" target="_blank" rel="noopener">
-        🔗 Open CF Online Portal
-      </a>
-      <a class="btn sm" href="https://ufiling.labour.gov.za/uif/" target="_blank" rel="noopener">
-        🔗 Open uFiling Portal
-      </a>
-    </div>
-  </div>
-  <p class="muted">This form is auto-filled from your company profile and payroll data. It is read-only — submit the return directly on the CF Online portal.</p>
-  <div id="roePreview" style="border:1px solid #e2e8f0; border-radius:10px; padding:18px; background:#fafcfb; font-size:13px; line-height:1.5">
-    <!-- Auto-generated W.As.8 preview will be injected here -->
-  </div>
-</div>
+        <div class="card-head">
+          <h3>COIDA Return of Earnings (W.As.8) — Auto-filled Preview</h3>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn sm primary" id="btnPrintRoe">🖨 Print W.As.8</button>
+            <a class="btn sm" href="https://cfonline.labour.gov.za" target="_blank" rel="noopener">🔗 Open CF Online Portal</a>
+            <a class="btn sm" href="https://ufiling.labour.gov.za/uif/" target="_blank" rel="noopener">🔗 Open uFiling Portal</a>
+          </div>
+        </div>
+        <p class="muted">This form is auto-filled from your company profile and payroll data. It is read-only — submit the return directly on the CF Online portal.</p>
+        <div id="roePreview" style="border:1px solid #e2e8f0; border-radius:10px; padding:18px; background:#fafcfb; font-size:13px; line-height:1.5"></div>
+      </div>
     </section>
 
     <section id="view-settings" class="view">
@@ -889,46 +893,46 @@
             </select>
           </label>
           <label>Bank Name
-  <input data-setting="company.bankName" placeholder="e.g. FNB / Capitec / Standard Bank">
-</label>
-<label>Bank Account Name
-  <input data-setting="company.bankAccountName" placeholder="Account holder name">
-</label>
-<label>Bank Account Number
-  <input data-setting="company.bankAccountNo" placeholder="e.g. 1234567890">
-</label>
-<label>Branch Code
-  <input data-setting="company.bankBranchCode" placeholder="e.g. 250655">
-</label>
-<label>Branch Name
-  <input data-setting="company.bankBranchName" placeholder="e.g. Sandton">
-</label>
+            <input data-setting="company.bankName" placeholder="e.g. FNB / Capitec / Standard Bank">
+          </label>
+          <label>Bank Account Name
+            <input data-setting="company.bankAccountName" placeholder="Account holder name">
+          </label>
+          <label>Bank Account Number
+            <input data-setting="company.bankAccountNo" placeholder="e.g. 1234567890">
+          </label>
+          <label>Branch Code
+            <input data-setting="company.bankBranchCode" placeholder="e.g. 250655">
+          </label>
+          <label>Branch Name
+            <input data-setting="company.bankBranchName" placeholder="e.g. Sandton">
+          </label>
           <label>EMIS Number <span class="muted">(Schools)</span>
-  <input data-setting="company.emisNo" placeholder="e.g. 912345678">
-</label>
-<label>NPO / PBO Number
-  <input data-setting="company.npoNo" placeholder="e.g. 123-456 NPO / PBO 930012345">
-</label>
-<label>Nature of business / Principal activities
-  <input data-setting="company.natureOfBusiness" placeholder="e.g. Provision of quality primary education">
-</label>
-<label>Directors / Governing Body
-  <input data-setting="company.directors" placeholder="e.g. T Mokoena (Chair), L Ndlovu">
-</label>
-<label>Country of incorporation
-  <input data-setting="company.country" placeholder="South Africa">
-</label>
-<label>Financial year end
-  <input data-setting="company.finYearEnd" placeholder="28 February / 30 June">
-</label>
-<label>Level of assurance
-  <select data-setting="company.assuranceLevel" style="width:100%">
-    <option value="These financial statements have been independently reviewed in compliance with the applicable requirements of the Companies Act 71 of 2008.">Independent Review</option>
-    <option value="These financial statements have been audited in compliance with the applicable requirements of the Companies Act 71 of 2008.">Audited</option>
-    <option value="These financial statements have been independently compiled in accordance with IFRS for SMEs.">Compilation Report</option>
-    <option value="Management accounts — unaudited.">Management Accounts (Unaudited)</option>
-  </select>
-</label>
+            <input data-setting="company.emisNo" placeholder="e.g. 912345678">
+          </label>
+          <label>NPO / PBO Number
+            <input data-setting="company.npoNo" placeholder="e.g. 123-456 NPO / PBO 930012345">
+          </label>
+          <label>Nature of business / Principal activities
+            <input data-setting="company.natureOfBusiness" placeholder="e.g. Provision of quality primary education">
+          </label>
+          <label>Directors / Governing Body
+            <input data-setting="company.directors" placeholder="e.g. T Mokoena (Chair), L Ndlovu">
+          </label>
+          <label>Country of incorporation
+            <input data-setting="company.country" placeholder="South Africa">
+          </label>
+          <label>Financial year end
+            <input data-setting="company.finYearEnd" placeholder="28 February / 30 June">
+          </label>
+          <label>Level of assurance
+            <select data-setting="company.assuranceLevel" style="width:100%">
+              <option value="These financial statements have been independently reviewed in compliance with the applicable requirements of the Companies Act 71 of 2008.">Independent Review</option>
+              <option value="These financial statements have been audited in compliance with the applicable requirements of the Companies Act 71 of 2008.">Audited</option>
+              <option value="These financial statements have been independently compiled in accordance with IFRS for SMEs.">Compilation Report</option>
+              <option value="Management accounts — unaudited.">Management Accounts (Unaudited)</option>
+            </select>
+          </label>
           <label>Company registration no.
             <input id="inputOrgReg" data-setting="company.regNo" placeholder="2019/123456/07">
           </label>
@@ -976,105 +980,92 @@
         </div>
       </div>
 
-<div class="card">
-  <h3>Accountant &amp; Review Details <span class="muted">(Printed on reports)</span></h3>
-  <div class="form-grid">
-
-    <label>Accountant / Auditor Name
-      <input data-setting="company.accName" placeholder="e.g. Jane Doe / Adele Smit">
-    </label>
-
-    <label>Designation / Qualification
-      <input data-setting="company.accDesignation" placeholder="e.g. Chartered Accountant (SA) · Registered Auditor">
-    </label>
-
-    <label>Firm / Practice Name
-      <input data-setting="company.accFirm" placeholder="Doe Accounting Inc.">
-    </label>
-
-    <label>Professional Body
-      <select data-setting="company.accBody">
-        <option value="SAICA">SAICA (Chartered Accountant)</option>
-        <option value="SAIPA">SAIPA (Professional Accountant)</option>
-        <option value="ACCA">ACCA</option>
-        <option value="CIMA">CIMA</option>
-        <option value="SAAA">SAAA (Southern African Institute)</option>
-        <option value="Other">Other / Bookkeeper</option>
-      </select>
-    </label>
-
-    <label>Membership / Practice No.
-      <input data-setting="company.accNumber" placeholder="12345678">
-    </label>
-
-    <label>City / Place of Signature
-      <input data-setting="company.accCity" placeholder="e.g. Cape Town">
-    </label>
-
-    <label>Report Date
-      <input type="date" data-setting="company.accReportDate">
-    </label>
-
-    <label>Company Secretary (if any)
-      <input data-setting="company.accSecretary" placeholder="e.g. None / Name of Secretary">
-    </label>
-
-    <label>Report Type
-      <select data-setting="company.accReportType">
-        <option value="Compilation Report">Compilation Report</option>
-        <option value="Independent Review Report">Independent Review Report</option>
-        <option value="Audit Report">Audit Report</option>
-        <option value="Management Accounts">Management Accounts Only</option>
-      </select>
-    </label>
-
-    <label style="grid-column: span 2;">Basis for Opinion / Compilation Note
-      <textarea data-setting="company.accBasis" placeholder="e.g. In common with similar organisations, it is not feasible to institute accounting controls over cash collections prior to initial entry..." style="height:70px; resize:vertical"></textarea>
-    </label>
-
-    <label style="grid-column: 1 / -1;">Custom Opinion / Notes
-      <textarea data-setting="company.accOpinion" placeholder="e.g. The financial statements have been compiled in accordance with IFRS for SMEs..." style="height:70px; resize:vertical"></textarea>
-    </label>
-
-  </div>
-</div>
+      <div class="card">
+        <h3>Accountant &amp; Review Details <span class="muted">(Printed on reports)</span></h3>
+        <div class="form-grid">
+          <label>Accountant / Auditor Name
+            <input data-setting="company.accName" placeholder="e.g. Jane Doe / Adele Smit">
+          </label>
+          <label>Designation / Qualification
+            <input data-setting="company.accDesignation" placeholder="e.g. Chartered Accountant (SA) · Registered Auditor">
+          </label>
+          <label>Firm / Practice Name
+            <input data-setting="company.accFirm" placeholder="Doe Accounting Inc.">
+          </label>
+          <label>Professional Body
+            <select data-setting="company.accBody">
+              <option value="SAICA">SAICA (Chartered Accountant)</option>
+              <option value="SAIPA">SAIPA (Professional Accountant)</option>
+              <option value="ACCA">ACCA</option>
+              <option value="CIMA">CIMA</option>
+              <option value="SAAA">SAAA (Southern African Institute)</option>
+              <option value="Other">Other / Bookkeeper</option>
+            </select>
+          </label>
+          <label>Membership / Practice No.
+            <input data-setting="company.accNumber" placeholder="12345678">
+          </label>
+          <label>City / Place of Signature
+            <input data-setting="company.accCity" placeholder="e.g. Cape Town">
+          </label>
+          <label>Report Date
+            <input type="date" data-setting="company.accReportDate">
+          </label>
+          <label>Company Secretary (if any)
+            <input data-setting="company.accSecretary" placeholder="e.g. None / Name of Secretary">
+          </label>
+          <label>Report Type
+            <select data-setting="company.accReportType">
+              <option value="Compilation Report">Compilation Report</option>
+              <option value="Independent Review Report">Independent Review Report</option>
+              <option value="Audit Report">Audit Report</option>
+              <option value="Management Accounts">Management Accounts Only</option>
+            </select>
+          </label>
+          <label style="grid-column: span 2;">Basis for Opinion / Compilation Note
+            <textarea data-setting="company.accBasis" placeholder="e.g. In common with similar organisations, it is not feasible to institute accounting controls over cash collections prior to initial entry..." style="height:70px; resize:vertical"></textarea>
+          </label>
+          <label style="grid-column: 1 / -1;">Custom Opinion / Notes
+            <textarea data-setting="company.accOpinion" placeholder="e.g. The financial statements have been compiled in accordance with IFRS for SMEs..." style="height:70px; resize:vertical"></textarea>
+          </label>
+        </div>
+      </div>
 
       <div class="card" id="teamCard">
         <h3>Team &amp; Collaboration <span class="muted">(Max 30)</span></h3>
         <form id="formInvite" class="form-grid" style="margin-bottom:16px">
-       <form id="formInvite" class="form-grid" style="margin-bottom:16px">
-  <label style="grid-column: span 2;">Invite by Email
-    <input type="email" name="email" placeholder="accountant@firm.co.za" required>
-  </label>
-  <label>Role
-    <select name="role">
-      <option value="accountant">Accountant / Tax Practitioner</option>
-      <option value="bookkeeper">Bookkeeper</option>
-      <option value="partner">Partner / Director</option>
-      <option value="editor" selected>Team Member</option>
-      <option value="viewer">Viewer (read-only)</option>
-    </select>
-  </label>
-  <label style="grid-column: span 2;">Personal note (optional)
-    <textarea name="note" placeholder="e.g. Hi Sarah — please take over our monthly VAT201 and payroll from March." style="height:64px; resize:vertical"></textarea>
-  </label>
-  <button class="btn primary" type="submit">Send invitation</button>
-</form>
-<div class="table-wrap">
-  <table id="tblTeam">
-    <thead>
-      <tr>
-        <th>Email</th>
-        <th>Status</th>
-        <th>Role</th>
-        <th>Last Login</th>
-        <th>Contributions</th>
-        <th></th>
-      </tr>
-    </thead>
-    <tbody></tbody>
-  </table>
-</div>
+          <label style="grid-column: span 2;">Invite by Email
+            <input type="email" name="email" placeholder="accountant@firm.co.za" required>
+          </label>
+          <label>Role
+            <select name="role">
+              <option value="accountant">Accountant / Tax Practitioner</option>
+              <option value="bookkeeper">Bookkeeper</option>
+              <option value="partner">Partner / Director</option>
+              <option value="editor" selected>Team Member</option>
+              <option value="viewer">Viewer (read-only)</option>
+            </select>
+          </label>
+          <label style="grid-column: span 2;">Personal note (optional)
+            <textarea name="note" placeholder="e.g. Hi Sarah — please take over our monthly VAT201 and payroll from March." style="height:64px; resize:vertical"></textarea>
+          </label>
+          <button class="btn primary" type="submit">Send invitation</button>
+        </form>
+        <div class="table-wrap">
+          <table id="tblTeam">
+            <thead>
+              <tr>
+                <th>Email</th>
+                <th>Status</th>
+                <th>Role</th>
+                <th>Last Login</th>
+                <th>Contributions</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
       </div>
 
       <div class="card" id="historyCard">
@@ -1122,22 +1113,8 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
 
+<!-- App module (import map is already in <head>) -->
 <script type="module" src="src/app.js"></script>
-  <script type="importmap">
-{
-  "imports": {
-    "./config.js": "./src/config.js",
-    "./utils.js": "./src/utils.js",
-    "./state.js": "./src/state.js",
-    "./runtime.js": "./src/runtime.js",
-    "./domain.js": "./src/domain.js",
-    "./persistence.js": "./src/persistence.js",
-    "./charts.js": "./src/charts.js",
-    "./print.js": "./src/print.js",
-    "./views.js": "./src/views.js",
-    "./app.js": "./src/app.js"
-  }
-}
-</script>
+
 </body>
 </html>
