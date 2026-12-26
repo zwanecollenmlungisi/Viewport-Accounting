@@ -1,13 +1,12 @@
 // =====================================================================
 // print.js — A4 print pack + individual document printers.
 // =====================================================================
-import { renderIncomeStatementTable, renderBalanceSheetTable, renderCashFlowTable } from './print.js';
-import { esc, fmtDate, todayISO, num } from './utils.js';
+import { esc, fmtDate, todayISO, num, getPeriodRange } from './utils.js';
 import { state } from './state.js';
 import {
   money, vatSplit, computeVat201, computeEmp201, computeIrp6, computeUif, computeRoe,
   computeIncomeStatement, computeBalanceSheet, computeCashFlow, computePenalty, filingStatus,
-  FILING_TYPES, penaltyConfig, getTerm
+  FILING_TYPES, penaltyConfig, getTerm, calcPayroll
 } from './domain.js';
 
 function ensurePrintRoot() {
@@ -114,8 +113,6 @@ export function printQuote(id) {
   '</div>');
 }
 
-import { calcPayroll } from './domain.js';
-
 export function printPayslips(empId) {
   const emps = state.employees || [], list = empId ? emps.filter(e => e.id === empId) : emps;
   if (!list.length) return alert('No employee selected.');
@@ -147,7 +144,7 @@ export function printPayslips(empId) {
   printHtml(pages);
 }
 
-function renderIncomeStatementTable(is) {
+export function renderIncomeStatementTable(is) {
   const revCats = Object.keys(is.revByCat).sort();
   const expCats = Object.keys(is.expByCat).sort((a, b) => is.expByCat[b] - is.expByCat[a]);
   return '<div class="table-wrap"><table><thead><tr><th>' + esc(getTerm('revenue')) + '</th><th class="r">' + esc(state.company.currency || 'R') + '</th></tr></thead><tbody>' +
@@ -161,7 +158,7 @@ function renderIncomeStatementTable(is) {
     '</tbody></table></div>';
 }
 
-function renderBalanceSheetTable(bs) {
+export function renderBalanceSheetTable(bs) {
   const row = (label, val, cls) => '<tr class="' + (cls || '') + '"><td>' + label + '</td><td class="r">' + (val === null ? '' : money(val)) + '</td></tr>';
   return '<div class="table-wrap"><table><thead><tr><th>Statement of Financial Position</th><th class="r">' + esc(state.company.currency || 'R') + '</th></tr></thead><tbody>' +
     row('<b>ASSETS</b>', null, 'sub') +
@@ -192,7 +189,7 @@ function renderBalanceSheetTable(bs) {
     (Math.abs(bs.balanceCheck) > 1 ? '<p class="muted" style="color:#b45309">Reconciliation difference: ' + money(bs.balanceCheck) + '.</p>' : '<p class="muted" style="color:#047857">Balance sheet reconciles.</p>');
 }
 
-function renderCashFlowTable(cf) {
+export function renderCashFlowTable(cf) {
   const row = (label, val, cls) => '<tr class="' + (cls || '') + '"><td>' + label + '</td><td class="r">' + (val === null ? '' : money(val)) + '</td></tr>';
   return '<div class="table-wrap"><table><thead><tr><th>Statement of Cash Flows</th><th class="r">' + esc(state.company.currency || 'R') + '</th></tr></thead><tbody>' +
     row('Cash flows from operating activities', null, 'sub') +
@@ -210,8 +207,6 @@ function renderCashFlowTable(cf) {
     row('<b>Cash at end of period</b>', cf.closingCash, 'tot') +
     '</tbody></table></div>';
 }
-
-import { getPeriodRange } from './utils.js';
 
 export function printIncomeStatement() {
   const r = getPeriodRange();
@@ -354,7 +349,3 @@ export function printFilingWorksheet(f) {
     (p.basis ? '<p style="font-size:11px">' + esc(p.basis) + '</p>' : '') +
     '<div class="foot">Worksheet only — not a submission.</div></div>');
 }
-// in print.js, change these three declarations to `export function`
-export function renderIncomeStatementTable(is) { ... }
-export function renderBalanceSheetTable(bs) { ... }
-export function renderCashFlowTable(cf) { ... }
