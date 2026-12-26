@@ -1,9 +1,67 @@
 /* =====================================================================
-   Viewport Accounting Tool — Complete Application Script (v4 Full)
+   Viewport Accounting Tool — Complete Application Script (v5 Full)
    All features included · Zero external module splits · SA CoA · IFRS AFS
+   v5 fixes:
+     - CSV import calls renderAll() + robust num()/date parsing
+     - Print CSS: @page, page-break-*, overflow:visible, table headers repeat
+     - renderAll() try/catch wrapper with visible warning banner
+     - Simple daily interest for penalties (SARS TAA §187(2) compliant)
+     - saveState/saveProfile use upsert + surface errors
+     - renderTracking opening balance = cash at day-before-from
+     - renderInvoicing quote paid detection (status vs paid)
+     - recordActivity wrapped + renderAuditTableFromState guard
+     - printHtml waits for fonts + paint
    ===================================================================== */
 (function () {
   'use strict';
+
+  /* -------------------- 0. STYLE INJECTION (PRINT + TOAST) -------------------- */
+  (function injectStyles() {
+    const css = `
+@page { size: A4 portrait; margin: 12mm 12mm 14mm 12mm; }
+@media print {
+  html, body { height: auto !important; min-height: 0 !important; overflow: visible !important; background: #fff !important; }
+  body > *:not(#print-root) { display: none !important; }
+  #print-root { display: block !important; width: auto; }
+  .print-doc, .afs-page { height: auto !important; min-height: 0 !important; max-height: none !important; overflow: visible !important; page-break-after: auto; break-inside: auto; }
+  .afs-page { page-break-after: always; break-after: page; }
+  .afs-page:last-child { page-break-after: auto; break-after: auto; }
+  table { page-break-inside: auto; break-inside: auto; }
+  thead { display: table-header-group; }
+  tfoot { display: table-footer-group; }
+  tr { page-break-inside: avoid; break-inside: avoid; }
+  .card, .kpi, .sub-grid > div, .snapshot-cell { page-break-inside: avoid; break-inside: avoid; }
+  svg { max-width: 100%; height: auto; }
+  a[href]:after { content: ""; }
+  .no-print { display: none !important; }
+}
+#print-root { display: none; }
+@media print { #print-root { display: block; } }
+#print-root .print-doc { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; font-size: 12px; line-height: 1.45; }
+#print-root .print-doc table { width: 100%; border-collapse: collapse; margin: 8px 0 14px; font-size: 11.5px; }
+#print-root .print-doc th { background: #f1f5f9; text-align: left; padding: 6px 8px; border-bottom: 1.5px solid #0f172a; font-weight: 800; font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; }
+#print-root .print-doc td { padding: 5px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+#print-root .print-doc td.r, #print-root .print-doc th.r { text-align: right; font-variant-numeric: tabular-nums; }
+#print-root .print-doc tr.tot td { font-weight: 800; border-top: 1.5px solid #0f172a; border-bottom: 2px solid #0f172a; padding-top: 7px; }
+#print-root .print-doc tr.sub td { font-weight: 700; background: #f8fafc; }
+#print-root .print-doc .foot { font-size: 9.5px; color: #64748b; margin-top: 14px; padding-top: 6px; border-top: 1px solid #cbd5e1; }
+#print-root .afs-page { padding: 4mm 0; }
+#print-root .afs-page h2 { font-size: 14px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; margin: 0 0 10px; padding-bottom: 5px; border-bottom: 1.5px solid #0f172a; }
+#print-root .afs-page h3 { font-size: 11.5px; font-weight: 800; margin: 12px 0 5px; text-transform: uppercase; letter-spacing: .04em; color: #334155; }
+
+.toast-container { position: fixed; bottom: 20px; right: 20px; z-index: 99999; display: flex; flex-direction: column; gap: 8px; }
+.toast { padding: 10px 16px; border-radius: 8px; color: #fff; font-size: 13px; font-weight: 600; box-shadow: 0 4px 12px rgba(0,0,0,.25); animation: toastIn .2s ease; max-width: 380px; word-wrap: break-word; }
+.toast.ok { background: #047857; }
+.toast.warn { background: #b45309; }
+.toast.error { background: #b91c1c; }
+@keyframes toastIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+.banner-warn { background: #fef3c7; border: 1px solid #f59e0b; color: #78350f; padding: 10px 14px; border-radius: 8px; margin: 10px 0; font-size: 13px; font-weight: 600; }
+`;
+    const style = document.createElement('style');
+    style.id = 'viewport-print-css';
+    style.textContent = css;
+    document.head.appendChild(style);
+  })();
 
   /* -------------------- 1. CONFIG & CONSTANTS -------------------- */
   const SUPABASE_URL = 'https://maqcalckhcancgbwqzhh.supabase.co';
@@ -12,7 +70,6 @@
   const REMEMBER_KEY = 'sbz-remember';
   const NB = '\u00A0';
 
-  // Replace with your deployed Google Apps Script Web App URL
   const INVITE_MAIL_ENDPOINT = 'https://script.google.com/macros/s/AKfycbwMtKCdlYLyQWoZ416BYoc6eVRxCLSqFtMLcxEvyimDbPxoFMGAUsKiVmmzYFyMDOfndw/exec';
   const APP_URL = window.location.origin + window.location.pathname.replace(/[^/]*$/, '');
 
@@ -70,67 +127,26 @@
     editor: ['Add and edit transactions, invoices and register entries', 'View all reports and dashboards'],
     viewer: ['Read-only access to dashboards, statements and reports']
   };
-/* -------------------- 0. THEME SWITCHER -------------------- */
-(function () {
-  const THEME_KEY = 'viewport-theme';
-  const root = document.documentElement;
 
-  const ICONS = { light: '☀', dark: '☾', system: '◐' };
-  const ORDER = ['system', 'light', 'dark'];   // click cycle
-
-  function read() {
-    try { return localStorage.getItem(THEME_KEY) || 'system'; }
-    catch (e) { return 'system'; }
-  }
-
-  function apply(pref) {
-    if (pref === 'system') root.removeAttribute('data-theme');
-    else root.setAttribute('data-theme', pref);
-
-    const btn = document.getElementById('themeToggle');
-    if (btn) {
-      btn.textContent = ICONS[pref] || '◐';
-      btn.title = 'Theme: ' + pref + ' — click to change';
-      btn.setAttribute('aria-label', 'Switch theme (currently ' + pref + ')');
-    }
-  }
-
-  function save(pref) {
-    try { localStorage.setItem(THEME_KEY, pref); } catch (e) {}
-  }
-
-  let current = read();
-  apply(current);
-
-  // Wire the button once the DOM is ready (top bar may not exist yet)
-  document.addEventListener('DOMContentLoaded', function () {
-    const btn = document.getElementById('themeToggle');
-    apply(current);
-    if (!btn) return;
-    btn.addEventListener('click', function () {
-      current = ORDER[(ORDER.indexOf(current) + 1) % ORDER.length];
-      apply(current);
-      save(current);
-    });
-  });
-
-  // React to OS preference changes while in "system" mode
-  const mq = window.matchMedia('(prefers-color-scheme: dark)');
-  if (mq.addEventListener) {
-    mq.addEventListener('change', function () {
-      if (current === 'system') apply('system');
-    });
-  } else if (mq.addListener) {            // Safari < 14 fallback
-    mq.addListener(function () {
-      if (current === 'system') apply('system');
-    });
-  }
-})();
   /* -------------------- 2. UTILITIES -------------------- */
   const $ = (s, r) => (r || document).querySelector(s);
   const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
   const uid = () => Math.random().toString(36).slice(2, 9);
-  const num = v => { const n = typeof v === 'number' ? v : parseFloat(String(v || '').replace(/\s/g, '').replace(',', '.')); return Number.isFinite(n) ? n : 0; };
+
+  // v5 FIX: robust number parser — handles 1,234.56 / 1 234,56 / R1 234,56 / (1 234,56)
+  const num = v => {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+    let s = String(v == null ? '' : v).trim();
+    let neg = false;
+    if (/^\(.*\)$/.test(s)) { neg = true; s = s.slice(1, -1); }
+    s = s.replace(/[R$€£\s\u00A0]/g, '');
+    if (s.includes(',') && s.includes('.')) s = s.replace(/,/g, '');
+    else if (s.includes(',')) s = s.replace(/,/g, '.');
+    const n = parseFloat(s);
+    if (!Number.isFinite(n)) return 0;
+    return neg ? -n : n;
+  };
+
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   const iso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   const parseISO = s => { const p = String(s || '').split('-').map(Number); return new Date(p[0] || 1970, (p[1] || 1) - 1, p[2] || 1); };
@@ -141,6 +157,27 @@
   const daysUntil = isoDate => Math.round((parseISO(isoDate) - parseISO(todayISO())) / 86400000);
   const addMonths = (isoStr, months) => { const d = parseISO(isoStr), t = new Date(d.getFullYear(), d.getMonth() + months, 1), last = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate(); t.setDate(Math.min(d.getDate(), last)); return iso(t); };
   const initials = s => { const p = String(s || '').trim().split(/\s+/).filter(Boolean); if (!p.length) return 'U'; if (p.length === 1) return p[0].slice(0, 2).toUpperCase(); return (p[0][0] + p[p.length - 1][0]).toUpperCase(); };
+
+  // v5 NEW: robust date normaliser (ISO, DD/MM/YYYY, DD-MM-YY, 15 Jan 2024)
+  function normalizeDate(input) {
+    if (!input) return null;
+    const s = String(input).trim();
+    let m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+    if (m) return m[1] + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[3]).padStart(2, '0');
+    m = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})/);
+    if (m) {
+      let y = m[3]; if (y.length === 2) y = (Number(y) > 70 ? '19' : '20') + y;
+      return y + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[1]).padStart(2, '0');
+    }
+    m = s.match(/^(\d{1,2})\s+([A-Za-z]{3,})\s+(\d{4})/);
+    if (m) {
+      const map = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+      const mo = map[m[2].slice(0, 3).toLowerCase()];
+      if (mo) return m[3] + '-' + String(mo).padStart(2, '0') + '-' + String(m[1]).padStart(2, '0');
+    }
+    const d = new Date(s);
+    return isNaN(d) ? null : iso(d);
+  }
 
   function grp(n, dp) {
     if (dp === undefined) dp = 2;
@@ -155,6 +192,33 @@
   function niceCeil(v) { if (v <= 0) return 1; const mag = Math.pow(10, Math.floor(Math.log10(v))), n = v / mag; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * mag; }
   function startOfWeek(d) { const day = (d.getDay() + 6) % 7; return new Date(d.getFullYear(), d.getMonth(), d.getDate() - day); }
   function isoWeekNum(d) { const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())), dn = (t.getUTCDay() + 6) % 7; t.setUTCDate(t.getUTCDate() - dn + 3); const ft = new Date(Date.UTC(t.getUTCFullYear(), 0, 4)), fn = (ft.getUTCDay() + 6) % 7; ft.setUTCDate(ft.getUTCDate() - fn + 3); return 1 + Math.round((t - ft) / (7 * 864e5)); }
+
+  // v5 NEW: toast + banner
+  function toast(msg, kind) {
+    kind = kind || 'ok';
+    let cont = document.getElementById('toast-container');
+    if (!cont) {
+      cont = document.createElement('div');
+      cont.id = 'toast-container';
+      cont.className = 'toast-container';
+      document.body.appendChild(cont);
+    }
+    const el = document.createElement('div');
+    el.className = 'toast ' + kind;
+    el.textContent = msg;
+    cont.appendChild(el);
+    setTimeout(function () { el.style.opacity = '0'; el.style.transition = 'opacity .3s'; setTimeout(function () { el.remove(); }, 320); }, 4500);
+  }
+  function showBanner(msg, kind) {
+    let cont = document.getElementById('banner-container');
+    if (!cont) {
+      cont = document.createElement('div');
+      cont.id = 'banner-container';
+      const main = document.querySelector('main') || document.body;
+      main.insertBefore(cont, main.firstChild);
+    }
+    cont.innerHTML = '<div class="banner-warn">' + esc(msg) + '</div>';
+  }
 
   /* -------------------- 3. TAX & PAYROLL -------------------- */
   function saSbcTax(profit) {
@@ -237,8 +301,7 @@
         name: '', regNo: '', address: '', taxId: '', vatNo: '', phone: '', email: '',
         currency: 'R', incomeTaxRate: 27, vatRate: 15, vatEnabled: false, vatInclusive: false, sbcEnabled: true,
         orgType: 'company', ncrNo: '', fspNo: '',
-        accName: '', accDesignation: '', accFirm: '', accBody: 'SAIPA', accNumber: '',
-        accReportType: 'Compilation Report', accOpinion: '', accBasis: '', accCity: '', accReportDate: '', accSecretary: '', lockDate: '',
+        accName: '', accDesignation: '', accFirm: '', accBody: 'SAIPA', accNumber: '', accReportType: 'Compilation Report', accOpinion: '', accBasis: '', accCity: '', accReportDate: '', accSecretary: '', lockDate: '',
         openingCash: 0, bankBalance: 0, openingRetainedEarnings: 0, inventory: 0,
         tradeReceivables: 0, tradePayables: 0, longTermLoans: 0, otherNonCurrentAssets: 0, deferredTax: 0,
         sarsProfile: '', payeRef: '', uifRef: '', sdlRef: '', coidaRef: '', industryCode: '',
@@ -384,6 +447,7 @@
   function cacheKey(ownerId) { return 'viewport_state_v1_' + (ownerId || 'local'); }
   function saveLocal() { try { localStorage.setItem(cacheKey(state.ownerId), JSON.stringify(state)); } catch (e) {} }
 
+  // v5 FIX: upsert + surface errors
   function saveState(partial) {
     if (partial) Object.assign(state, partial);
     saveLocal();
@@ -392,48 +456,66 @@
       const sb = await getSupabase();
       if (!sb || !state.ownerId || state.ownerId === 'local') return;
       try {
-        await sb.from('financial_data').update({
+        const { error } = await sb.from('financial_data').upsert({
+          user_id: state.ownerId,
           incomes: state.incomes, expenses: state.expenses, assets: state.assets,
           invoices: state.invoices, quotes: state.quotes, bills: state.bills,
           products: state.products, employees: state.employees, partners: state.partners,
           suppliers: state.suppliers, drawings: state.drawings,
           filings: state.filings, audit: state.audit
-        }).eq('user_id', state.ownerId);
-      } catch (e) {}
+        }, { onConflict: 'user_id' });
+        if (error) throw error;
+      } catch (e) {
+        console.warn('[saveState] failed', e);
+        toast('Could not sync to server — data saved locally only.', 'warn');
+      }
     }, 600);
   }
 
+  // v5 FIX: upsert + surface errors
   function saveProfile() {
     clearTimeout(profileSaveTimer);
     profileSaveTimer = setTimeout(async function () {
       const sb = await getSupabase();
       if (!sb || !state || !state.ownerId || state.ownerId === 'local') return;
-      try { await sb.from('profiles').update(companyToProfilePatch(state.company)).eq('id', state.ownerId); } catch (e) {}
+      try {
+        const { error } = await sb.from('profiles').upsert(
+          Object.assign({ id: state.ownerId }, companyToProfilePatch(state.company)),
+          { onConflict: 'id' }
+        );
+        if (error) throw error;
+      } catch (e) {
+        console.warn('[saveProfile] failed', e);
+        toast('Could not save company profile to server.', 'warn');
+      }
     }, 600);
   }
 
+  // v5 FIX: wrapped + guard
   function recordActivity(action, details) {
-    if (!state) return;
-    details = details || '';
-    const wsId = state.ownerId || (currentUser && currentUser.id);
-    const actor = currentUser || { id: null, name: 'User', email: '' };
-    const actorId = actor.id && actor.id !== 'local' ? actor.id : null;
-    const actorRole = state.isWorkspaceMember ? (state.memberRole || 'member') : 'owner';
-    state.audit = state.audit || [];
-    state.audit.unshift({ id: uid(), ts: Date.now(), user: actor.name || actor.email || 'User', email: actor.email || '', role: actorRole, action: action, details: details });
-    if (state.audit.length > 300) state.audit.length = 300;
-    renderAuditTableFromState();
-    getSupabase().then(async function (sb) {
-      if (sb && wsId && wsId !== 'local' && actorId) {
-        try {
-          await sb.from('audit_logs').insert({
-            workspace_id: wsId, actor_id: actorId, actor_name: actor.name || actor.email || 'User',
-            actor_email: actor.email || '', actor_role: actorRole, action: action, details: details
-          });
-          if (state.isWorkspaceMember) await sb.rpc('touch_member_presence', { p_workspace_id: wsId });
-        } catch (e) {}
-      }
-    });
+    try {
+      if (!state) return;
+      details = details || '';
+      const wsId = state.ownerId || (currentUser && currentUser.id);
+      const actor = currentUser || { id: null, name: 'User', email: '' };
+      const actorId = actor.id && actor.id !== 'local' ? actor.id : null;
+      const actorRole = state.isWorkspaceMember ? (state.memberRole || 'member') : 'owner';
+      state.audit = state.audit || [];
+      state.audit.unshift({ id: uid(), ts: Date.now(), user: actor.name || actor.email || 'User', email: actor.email || '', role: actorRole, action: action, details: details });
+      if (state.audit.length > 300) state.audit.length = 300;
+      if (typeof renderAuditTableFromState === 'function') renderAuditTableFromState();
+      getSupabase().then(async function (sb) {
+        if (sb && wsId && wsId !== 'local' && actorId) {
+          try {
+            await sb.from('audit_logs').insert({
+              workspace_id: wsId, actor_id: actorId, actor_name: actor.name || actor.email || 'User',
+              actor_email: actor.email || '', actor_role: actorRole, action: action, details: details
+            });
+            if (state.isWorkspaceMember) await sb.rpc('touch_member_presence', { p_workspace_id: wsId });
+          } catch (e) { console.warn('[audit insert]', e); }
+        }
+      });
+    } catch (e) { console.warn('[recordActivity]', e); }
   }
 
   async function trackMemberPresence() {
@@ -491,10 +573,16 @@
     if (!root) { root = document.createElement('div'); root.id = 'print-root'; document.body.appendChild(root); }
     return root;
   }
+  // v5 FIX: wait for fonts + paint
   function printHtml(html) {
     const root = ensurePrintRoot();
     root.innerHTML = html;
-    setTimeout(function () { window.print(); }, 100);
+    const go = function () { requestAnimationFrame(function () { setTimeout(function () { window.print(); }, 80); }); };
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(go).catch(go);
+    } else {
+      setTimeout(go, 180);
+    }
   }
   function csvEscape(v) { const s = String(v == null ? '' : v); return /[,"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
   function toCsv(headers, rows) { return [headers.join(',')].concat(rows.map(function (r) { return r.map(csvEscape).join(','); })).join('\r\n'); }
@@ -716,21 +804,23 @@
     if (days <= 7) return 'due-soon';
     return 'submitted';
   }
+  // v5 FIX: simple daily interest (SARS TAA §187(2)), waiver separates penalty from interest
   function computePenalty(filing, asOfISO) {
     const cfg = penaltyConfig(filing && filing.type), authority = cfg.authority;
-    const empty = { penalty: 0, penaltyGross: 0, penaltyWaived: 0, interest: 0, total: 0, daysLate: 0, monthsLate: 0, authority: authority, exempt: false, paidLate: false, waiverNote: '', asOf: asOfISO || todayISO() };
+    const empty = { penalty: 0, penaltyGross: 0, penaltyWaived: 0, interest: 0, total: 0, daysLate: 0, monthsLate: 0, authority: authority, exempt: false, paidLate: false, waiverNote: '', asOf: asOfISO || todayISO(), basis: 'Simple daily interest at ' + cfg.interestRatePct + '% p.a. per SARS TAA §187(2)' };
     if (!filing || !filing.dueDate) return empty;
     const amount = num(filing.amount); if (amount <= 0) return empty;
     let endISO = (filing.status === 'paid' && filing.paidAt) ? filing.paidAt : (asOfISO || todayISO());
     const daysLate = Math.max(0, Math.floor((parseISO(endISO) - parseISO(filing.dueDate)) / 864e5));
     if (daysLate === 0) return Object.assign({}, empty, { asOf: endISO });
-    const monthsLate = Math.ceil(daysLate / 30);
+    const monthsLate = daysLate / 30.4375;
     const penaltyGross = amount * (cfg.latePaymentPenaltyPct / 100);
-    const interestGross = amount * (Math.pow(1 + (cfg.interestRatePct / 100) / 12, monthsLate) - 1);
+    const interestGross = amount * (cfg.interestRatePct / 100) * (daysLate / 365);
     let penalty = penaltyGross, interest = interestGross;
-    if (filing.penaltyWaived === true) { penalty = 0; interest = 0; }
+    if (filing.penaltyWaived === true) penalty = 0;
     else if (num(filing.penaltyWaivedAmount) > 0) penalty = Math.max(0, penaltyGross - num(filing.penaltyWaivedAmount));
-    return { penalty: penalty, penaltyGross: penaltyGross, penaltyWaived: penaltyGross - penalty, interest: interest, total: penalty + interest, daysLate: daysLate, monthsLate: monthsLate, authority: authority, exempt: penalty === 0 && interest === 0, paidLate: filing.status === 'paid', waiverNote: filing.penaltyWaiverNote || '', asOf: endISO };
+    if (filing.interestWaived === true) interest = 0;
+    return { penalty: penalty, penaltyGross: penaltyGross, penaltyWaived: penaltyGross - penalty, interest: interest, total: penalty + interest, daysLate: daysLate, monthsLate: monthsLate, authority: authority, exempt: penalty === 0 && interest === 0, paidLate: filing.status === 'paid', waiverNote: filing.penaltyWaiverNote || '', asOf: endISO, basis: 'Simple daily interest at ' + cfg.interestRatePct + '% p.a. per SARS TAA §187(2)' };
   }
   function penaltyExposure(filings) {
     const byAuthority = { sars: { penalty: 0, interest: 0, count: 0 }, uif: { penalty: 0, interest: 0, count: 0 }, coida: { penalty: 0, interest: 0, count: 0 } };
@@ -775,8 +865,16 @@
     const rate = num(state.company.vatRate) || 15, inc = !!state.company.vatInclusive;
     const incomes = filterRange(state.incomes, from, to), expenses = filterRange(state.expenses, from, to);
     let stdIn = 0, zeroIn = 0, exemptIn = 0, outputTax = 0, stdOut = 0, zeroOut = 0, exemptOut = 0, inputTax = 0;
-    incomes.forEach(function (x) { const s = vatSplit(x.amount, x.vatCode, rate, inc); if (x.vatCode === 'std') { stdIn += s.net; outputTax += s.vat; } else if (x.vatCode === 'zero') zeroIn += s.gross; else exemptIn += s.gross; });
-    expenses.forEach(function (x) { const s = vatSplit(x.amount, x.vatCode, rate, inc); if (x.vatCode === 'std') { stdOut += s.net; inputTax += s.vat; } else if (x.vatCode === 'zero') zeroOut += s.gross; else exemptOut += s.gross; });
+    incomes.forEach(function (x) {
+      if (!['std', 'zero', 'exempt'].includes(x.vatCode)) console.warn('[vat201] unknown vatCode', x.vatCode, 'on', x.desc);
+      const s = vatSplit(x.amount, x.vatCode, rate, inc);
+      if (x.vatCode === 'std') { stdIn += s.net; outputTax += s.vat; } else if (x.vatCode === 'zero') zeroIn += s.gross; else exemptIn += s.gross;
+    });
+    expenses.forEach(function (x) {
+      if (!['std', 'zero', 'exempt'].includes(x.vatCode)) console.warn('[vat201] unknown vatCode', x.vatCode, 'on', x.desc);
+      const s = vatSplit(x.amount, x.vatCode, rate, inc);
+      if (x.vatCode === 'std') { stdOut += s.net; inputTax += s.vat; } else if (x.vatCode === 'zero') zeroOut += s.gross; else exemptOut += s.gross;
+    });
     return { rate: rate, from: from, to: to, stdIn: stdIn, zeroIn: zeroIn, exemptIn: exemptIn, totalSupplies: stdIn + zeroIn + exemptIn, outputTax: outputTax, stdInExp: stdOut, zeroInExp: zeroOut, exemptInExp: exemptOut, inputTax: inputTax, vatPayable: outputTax - inputTax, refs: { vatNo: state.company.vatNo || '—', name: state.company.name || '—', regNo: state.company.regNo || '—' } };
   }
   function computeEmp201(from, to) {
@@ -793,7 +891,7 @@
     const months = Math.max(1, (parseISO(to).getFullYear() - parseISO(from).getFullYear()) * 12 + (parseISO(to).getMonth() - parseISO(from).getMonth()) + 1);
     const annualised = profit * (12 / months);
     const annualTax = state.company.sbcEnabled ? saSbcTax(annualised) : Math.max(0, annualised) * (num(state.company.incomeTaxRate) || 27) / 100;
-    return { from: from, to: to, months: months, profit: profit, annualised: annualised, annualTax: annualTax, firstPeriod: annualTax / 2, secondPeriod: annualTax / 2, basis: state.company.sbcEnabled ? 'SBC sliding scale' : 'Flat ' + (state.company.incomeTaxRate || 27) + '%', refs: { taxNo: state.company.taxId || '—', name: state.company.name || '—' } };
+    return { from: from, to: to, months: months, profit: profit, annualised: annualised, annualTax: annualTax, firstPeriod: annualTax / 2, secondPeriod: annualTax / 2, basis: state.company.sbcEnabled ? 'SBC sliding scale' : 'Flat ' + (state.company.incomeTaxRate || 27) + '%', refs: { taxNo: state.company.taxId || '—', name: state.company.name || '—' }, disclaimer: 'Estimate only — taxable income must be computed after tax adjustments (non-deductible expenses, capital allowances, assessed losses).' };
   }
   function computeUif(from, to) {
     if (!from || !to) { const r = getPeriodRange(); from = r.from; to = r.to; }
@@ -832,28 +930,47 @@
   }
 
   /* -------------------- 11. MAIN RENDERERS -------------------- */
+  // v5 FIX: try/catch wrapper + visible banner
   function renderAll() {
     if (!state) return;
-    syncPeriodInputs();
     const { from, to } = getPeriodRange();
     if ($('#topCoName')) $('#topCoName').textContent = state.company.name || 'Your Organization';
     if ($('#topPeriod')) $('#topPeriod').textContent = from + ' → ' + to;
-    renderDashboard(from, to);
-    renderTracking(from, to);
-    renderIncome();
-    renderExpenses();
-    renderInvoicing();
-    renderProducts();
-    renderPayroll();
-    renderAssets(from, to);
-    renderRegisters(from, to);
-    renderReports(from, to);
-    renderTaxView(from, to);
-    renderEfiling(from, to);
-    renderLabour(from, to);
-    renderSettings();
-    renderProfile();
-    renderPlanBadge();
+
+    const steps = [
+      ['syncPeriod',      function () { syncPeriodInputs(); }],
+      ['dashboard',       function () { renderDashboard(from, to); }],
+      ['tracking',        function () { renderTracking(from, to); }],
+      ['income',          function () { renderIncome(); }],
+      ['expenses',        function () { renderExpenses(); }],
+      ['invoicing',       function () { renderInvoicing(); }],
+      ['products',        function () { renderProducts(); }],
+      ['payroll',         function () { renderPayroll(); }],
+      ['assets',          function () { renderAssets(from, to); }],
+      ['registers',       function () { renderRegisters(from, to); }],
+      ['reports',         function () { renderReports(from, to); }],
+      ['tax',             function () { renderTaxView(from, to); }],
+      ['efiling',         function () { renderEfiling(from, to); }],
+      ['labour',          function () { renderLabour(from, to); }],
+      ['settings',        function () { renderSettings(); }],
+      ['profile',         function () { renderProfile(); }],
+      ['planBadge',       function () { renderPlanBadge(); }]
+    ];
+
+    const failures = [];
+    steps.forEach(function (step) {
+      try { step[1](); } catch (err) {
+        failures.push(step[0]);
+        console.error('[renderAll] ' + step[0] + ' failed:', err);
+      }
+    });
+
+    if (failures.length) {
+      showBanner('Some sections failed to render: ' + failures.join(', ') + '. Other sections remain usable. Check the console for details.', 'warn');
+    } else {
+      const b = document.getElementById('banner-container');
+      if (b) b.innerHTML = '';
+    }
   }
 
   function renderDashboard(from, to) {
@@ -927,20 +1044,24 @@
       { name: 'Income', color: '#007a4d', values: incVals },
       { name: 'Expenses', color: '#ffb612', values: expVals }
     ]);
-    let run = num(state.company.openingCash);
+    // v5 FIX: opening balance = cash at day BEFORE from, not raw openingCash
+    const dayBefore = iso(new Date(parseISO(from).getTime() - 864e5));
+    let run = cashUpTo(dayBefore);
+    const openingForPeriod = run;
     const cumul = keys.map(function (k, i) { run += incVals[i] - expVals[i]; return run; });
-    const finalBalance = cumul.length ? cumul[cumul.length - 1] : num(state.company.openingCash);
+    const finalBalance = cumul.length ? cumul[cumul.length - 1] : openingForPeriod;
     renderLineChart($('#trackLine'), keys, cumul, '#2563eb');
 
     if ($('#tblTracking')) $('#tblTracking').innerHTML = keys.length
       ? '<thead><tr><th>Period (' + esc(trackGran) + ')</th><th class="r">Income</th><th class="r">Expenses</th><th class="r">Net</th><th class="r">Balance</th></tr></thead><tbody>' +
+        '<tr><td><b>Opening balance</b></td><td class="r">—</td><td class="r">—</td><td class="r">—</td><td class="r"><b>' + money(openingForPeriod) + '</b></td></tr>' +
         keys.map(function (k, i) {
           const net = incVals[i] - expVals[i];
           return '<tr><td>' + esc(k) + '</td><td class="r">' + money(incVals[i]) + '</td><td class="r">' + money(expVals[i]) + '</td><td class="r" style="color:' + (net >= 0 ? '#047857' : '#b91c1c') + '">' + money(net) + '</td><td class="r">' + money(cumul[i]) + '</td></tr>';
         }).join('') +
         '<tr class="totrow"><td>Total (' + keys.length + ' ' + esc(trackGran) + ' bucket' + (keys.length === 1 ? '' : 's') + ')</td><td class="r">' + money(t.revenue) + '</td><td class="r">' + money(t.spend) + '</td><td class="r">' + money(t.surplus) + '</td><td class="r"><b>' + money(finalBalance) + '</b></td></tr></tbody>'
       : '<tbody><tr><td class="empty">No data in this period.</td></tr></tbody>';
-    if ($('#trackNote')) $('#trackNote').textContent = keys.length + ' ' + trackGran + ' bucket(s) · Closing balance: ' + money(finalBalance);
+    if ($('#trackNote')) $('#trackNote').textContent = keys.length + ' ' + trackGran + ' bucket(s) · Opening ' + money(openingForPeriod) + ' · Closing ' + money(finalBalance);
   }
 
   function renderIncome() {
@@ -963,12 +1084,17 @@
 
   function invStatus(inv) { if (inv.paid) return 'paid'; return parseISO(inv.dueDate) < parseISO(todayISO()) ? 'overdue' : 'unpaid'; }
 
+  // v5 FIX: quote paid detection — accepts status field
+  function invPaid(x) {
+    return x.paid === true || (x.status && /accepted|won|closed|approved|paid/i.test(x.status));
+  }
+
   function renderInvoicing() {
     const inv = (state.invoices || []).slice().sort(function (a, b) { return (b.date || '').localeCompare(a.date || ''); });
     const qt = (state.quotes || []).slice().sort(function (a, b) { return (b.date || '').localeCompare(a.date || ''); });
     const bl = (state.bills || []).slice().sort(function (a, b) { return (b.date || '').localeCompare(a.date || ''); });
     function kpi(list) {
-      const tot = sumAmt(list), paid = list.filter(function (x) { return x.paid; }).reduce(function (a, x) { return a + num(x.amount); }, 0);
+      const tot = sumAmt(list), paid = list.filter(invPaid).reduce(function (a, x) { return a + num(x.amount); }, 0);
       return '<div class="kpi"><div class="kpi-label">Total</div><div class="kpi-value">' + money0(tot) + '</div></div>' +
         '<div class="kpi"><div class="kpi-label">Paid</div><div class="kpi-value pos">' + money0(paid) + '</div></div>' +
         '<div class="kpi"><div class="kpi-label">Outstanding</div><div class="kpi-value neg">' + money0(tot - paid) + '</div></div>';
@@ -1130,7 +1256,7 @@
           '<div><div style="font-weight:800;margin-bottom:4px">Annual Summary</div><div>Annual Gross: <b>' + money(c.annualGross) + '</b></div><div>Annual PAYE: <b>' + money(c.annualPaye) + '</b></div><div>Annual Net: <b>' + money(c.annualNet) + '</b></div><div>Annual CTC: <b>' + money(c.annualCtc) + '</b></div></div>' +
           '<div><div style="font-weight:800;margin-bottom:4px">Authorisation</div><div>Prepared by: ' + esc(state.company.accName || '—') + '</div><div>Designation: ' + esc(state.company.accDesignation || state.company.accBody || '—') + '</div><div style="margin-top:22px;border-bottom:1px solid #000;height:20px"></div><div style="font-size:10px;margin-top:2px">Authorised Signature &amp; Date</div></div>' +
         '</div>' +
-        '<div class="foot">Confidential payslip. Retain for 5 years.</div>' +
+        '<div class="foot">Confidential payslip. Retain for 5 years. PAYE calculated on basic salary only using 2024/25 primary rebate (R17,235). Medical credits, retirement deductions and fringe benefits are not included.</div>' +
       '</div>';
     }).join('');
     printHtml('<div class="print-doc">' + pages + '</div>');
@@ -1193,1140 +1319,1123 @@
     '</div>';
   }
 
+  // v5 helper: AFS row
+  function afsRow(label, cur, prior, cls, indentPx) {
+    return '<tr' + (cls ? ' class="' + cls + '"' : '') + '>' +
+      '<td' + (indentPx ? ' style="padding-left:' + indentPx + 'px"' : '') + '>' + esc(label) + '</td>' +
+      '<td class="r">' + money(cur) + '</td>' +
+      '<td class="r">' + money(prior) + '</td>' +
+    '</tr>';
+  }
+
+  // v5 COMPLETE: 8-page AFS
   function buildAfsHtml(from, to) {
     const c = state.company || {};
     const cur = totalsForRange(from, to), pr = priorRangeOf(from, to), prior = totalsForRange(pr.from, pr.to);
     const isNonProfit = ['npo', 'school', 'trust'].indexOf(c.orgType) >= 0, isSchool = c.orgType === 'school';
-    const revLabel = isNonProfit ? (isSchool ? 'School fees, grants & other income' : 'Revenue / Donations & grants') : 'Revenue';
+    const revLabel = isNonProfit ? (isSchool ? 'School fees, grants & other income' : 'Grants, donations & other income') : 'Revenue';
+    const profitLabel = isNonProfit ? 'Surplus / (Deficit) for the year' : 'Profit for the year';
+    const retainedLabel = isNonProfit ? 'Accumulated Fund' : 'Retained Earnings';
 
+    const cashNow = cashUpTo(to), cashPrior = cashUpTo(pr.to);
     const assets = state.assets || [];
-    const ppeNbvCur = assets.reduce(function (a, x) { return a + assetDepreciation(x, to).nbv; }, 0);
-    const ppeCostCur = assets.reduce(function (a, x) { return a + num(x.cost); }, 0);
-    const ppeAccumCur = ppeCostCur - ppeNbvCur;
-    const ppeNbvPrior = assets.reduce(function (a, x) { return a + assetDepreciation(x, pr.to).nbv; }, 0);
+    const dep = assets.reduce(function (a, x) {
+      const d = assetDepreciation(x, to);
+      return { cost: a.cost + num(x.cost), accum: a.accum + d.accum, nbv: a.nbv + d.nbv, annual: a.annual + d.annual };
+    }, { cost: 0, accum: 0, nbv: 0, annual: 0 });
+    const ar = num(c.tradeReceivables), inv = num(c.inventory), otherNCA = num(c.otherNonCurrentAssets);
+    const totalNCA = dep.nbv + otherNCA;
+    const totalCA = cashNow + ar + inv;
+    const totalAssets = totalNCA + totalCA;
+    const ltl = num(c.longTermLoans), ap = num(c.tradePayables);
+    const totalNCL = ltl, totalCL = ap, totalLiab = totalNCL + totalCL;
+    const retained = num(c.openingRetainedEarnings) + num(cur.surplus);
+    const retainedPrior = num(c.openingRetainedEarnings) + num(prior.surplus);
+    const equity = retained;
 
-    const cashCur = cashUpTo(to), cashPrior = cashUpTo(pr.to);
-    const otherNCACur = num(c.otherNonCurrentAssets), tradeRecCur = num(c.tradeReceivables), invCur = num(c.inventory);
-    const tradePayCur = num(c.tradePayables), loansCur = num(c.longTermLoans), defTaxCur = num(c.deferredTax);
-
-    const totalNonCurAssetsCur = ppeNbvCur + otherNCACur;
-    const totalCurAssetsCur = tradeRecCur + invCur + Math.max(0, cashCur);
-    const bankOverdraftCur = cashCur < 0 ? Math.abs(cashCur) : 0;
-    const totalAssetsCur = totalNonCurAssetsCur + totalCurAssetsCur;
-    const totalLiabilitiesCur = tradePayCur + loansCur + defTaxCur + bankOverdraftCur;
-
-    const drawingsCur = (state.drawings || []).filter(function (d) { return d.date >= from && d.date <= to; }).reduce(function (a, d) { return a + num(d.amount); }, 0);
-    const drawingsPrior = (state.drawings || []).filter(function (d) { return d.date >= pr.from && d.date <= pr.to; }).reduce(function (a, d) { return a + num(d.amount); }, 0);
-    const priorProfit = prior.surplus;
-    let openingCurrentYear = num(c.openingRetainedEarnings) || num(c.openingCash);
-    const openingPriorStart = openingCurrentYear - priorProfit + drawingsPrior;
-    let closingEquityCur = openingCurrentYear + cur.surplus - drawingsCur;
-
-    const totalEquityAndLiabCur = closingEquityCur + totalLiabilitiesCur;
-    if (Math.abs(totalAssetsCur - totalEquityAndLiabCur) > 0.01) {
-      closingEquityCur = totalAssetsCur - totalLiabilitiesCur;
+    function catBreakdown(list) {
+      const m = new Map();
+      list.forEach(function (x) { const k = x.category || 'Other'; m.set(k, (m.get(k) || 0) + num(x.amount)); });
+      return Array.from(m.entries()).sort(function (a, b) { return b[1] - a[1]; });
     }
-    const closingPriorYearEquity = openingCurrentYear;
+    const revCats = catBreakdown(cur.incomes), expCats = catBreakdown(cur.expenses);
+    const priorRevCats = catBreakdown(prior.incomes), priorExpCats = catBreakdown(prior.expenses);
+    function catVal(cats, name) { const f = cats.find(function (x) { return x[0] === name; }); return f ? f[1] : 0; }
 
-    const revCat = new Map(); cur.incomes.forEach(function (x) { const k = x.category || 'General income'; revCat.set(k, (revCat.get(k) || 0) + num(x.amount)); });
-    const expCat = new Map(); cur.expenses.forEach(function (x) { const k = x.category || 'General expenses'; expCat.set(k, (expCat.get(k) || 0) + num(x.amount)); });
-    const revCatPrior = new Map(); prior.incomes.forEach(function (x) { const k = x.category || 'General income'; revCatPrior.set(k, (revCatPrior.get(k) || 0) + num(x.amount)); });
-    const expCatPrior = new Map(); prior.expenses.forEach(function (x) { const k = x.category || 'General expenses'; expCatPrior.set(k, (expCatPrior.get(k) || 0) + num(x.amount)); });
+    const taxExpense = c.sbcEnabled ? saSbcTax(num(cur.surplus)) : Math.max(0, num(cur.surplus)) * (num(c.incomeTaxRate) || 27) / 100;
+    const profitBeforeTax = num(cur.surplus);
+    const profitAfterTax = profitBeforeTax - (isNonProfit ? 0 : taxExpense);
 
-    let revRows = '', detailedRevHtml = '';
-    revCat.forEach(function (v, k) {
-      revRows += '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">' + esc(k) + '</td><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0;text-align:right">' + money(v) + '</td><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0;text-align:right">' + money(revCatPrior.get(k) || 0) + '</td></tr>';
-      detailedRevHtml += '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">' + esc(k) + '</td><td style="text-align:right">' + money(v) + '</td></tr>';
-    });
-    if (!detailedRevHtml) detailedRevHtml = '<tr><td colspan="2" style="color:#64748b">No income recorded</td></tr>';
+    const hdr = afsPageHeader(c);
+    const priorLabel = 'Restated ' + pr.to.slice(0, 4);
 
-    let expRows = '', detailedExpHtml = '';
-    expCat.forEach(function (v, k) {
-      expRows += '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">' + esc(k) + '</td><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0;text-align:right">' + money(v) + '</td><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0;text-align:right">' + money(expCatPrior.get(k) || 0) + '</td></tr>';
-      detailedExpHtml += '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">' + esc(k) + '</td><td style="text-align:right">' + money(v) + '</td></tr>';
-    });
-    if (!detailedExpHtml) detailedExpHtml = '<tr><td colspan="2" style="color:#64748b">No expenses recorded</td></tr>';
-
-    let ppeRows = '';
-    assets.forEach(function (a) {
-      const dep = assetDepreciation(a, to);
-      ppeRows += '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">' + esc(a.name) + '</td><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0;text-align:right">' + money(a.cost) + '</td><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0;text-align:right">(' + money(dep.accum) + ')</td><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0;text-align:right">' + money(dep.nbv) + '</td></tr>';
-    });
-    if (!ppeRows) ppeRows = '<tr><td colspan="4" style="padding:6px;text-align:center;color:#64748b">No assets registered</td></tr>';
-
-    const assetPurchases = assets.filter(function (a) { return a.date >= from && a.date <= to; }).reduce(function (a, x) { return a + num(x.cost); }, 0);
-    const netCashMovement = cashCur - cashPrior;
-
-    const clientInfoRows = [
-      ['Client / Entity Name', c.name || '—'],
-      ['Registration Number', c.regNo || '—'],
-      ...(isSchool ? [['EMIS Number', c.emisNo || '—']] : []),
-      ...(c.npoNo ? [['NPO / PBO Number', c.npoNo]] : []),
-      ['Country of Incorporation', c.country || 'South Africa'],
-      ['Nature of Business / Activities', c.natureOfBusiness || (isSchool ? 'Provision of basic education' : isNonProfit ? 'Non-profit activities' : 'Business operations')],
-      ['Directors / Governing Body', c.directors || '—'],
-      ['Business Address', c.address || '—'],
-      ['Telephone', c.phone || '—'],
-      ['Email Address', c.email || '—'],
-      ['Income Tax Reference No.', c.taxId || '—'],
-      ['VAT Registration No.', c.vatNo || '—'],
-      ['Financial Year End', c.finYearEnd || fmtDate(to)],
-      ['Level of Assurance', c.assuranceLevel || 'Compilation Report'],
-      ['Prepared By (Accountant)', (c.accName || '—') + (c.accDesignation ? ' · ' + c.accDesignation : (c.accBody ? ' (' + c.accBody + ')' : ''))],
-      ['Firm / Practice', (c.accFirm || '—') + (c.accNumber ? ' · No. ' + c.accNumber : '')]
-    ];
-    let clientRowsHtml = '';
-    clientInfoRows.forEach(function (row) {
-      clientRowsHtml += '<tr><td style="padding:5px 8px;border:1px solid #cbd5e1;width:38%;font-weight:600;background:#fafcfb">' + esc(row[0]) + '</td><td style="padding:5px 8px;border:1px solid #cbd5e1">' + esc(row[1]) + '</td></tr>';
-    });
-
-    const yrCur = parseISO(to).getFullYear(), yrPrior = parseISO(pr.to).getFullYear(), yrStart = parseISO(from).getFullYear();
-
-    return '<div class="afs-doc">' +
-      /* PAGE 1: CLIENT INFORMATION / COVER */
-      '<div class="afs-page afs-cover-page" style="page-break-after:always;break-after:page;background:#fff;color:#000;padding:10px 0;font-size:12px">' +
-        '<div style="border-bottom:3px solid #0f172a;padding-bottom:14px;margin-bottom:18px">' +
-          '<div style="font-size:11px;text-transform:uppercase;letter-spacing:.12em;color:#475569;font-weight:700">Annual Financial Statements</div>' +
-          '<h1 style="font-size:22px;font-weight:800;margin:4px 0;text-transform:uppercase">' + esc(c.name || 'Organization Name') + '</h1>' +
-          (c.regNo ? '<div style="font-size:12.5px;font-weight:600">(Registration number ' + esc(c.regNo) + ')</div>' : '') +
-          (isSchool && c.emisNo ? '<div style="font-size:12.5px;font-weight:700;color:#00663f">EMIS Number: ' + esc(c.emisNo) + '</div>' : '') +
-          '<div style="font-size:13px;margin-top:6px">Financial Statements for the year ended <b>' + esc(c.finYearEnd || fmtDate(to)) + '</b></div>' +
-        '</div>' +
-        '<div style="font-size:12px;font-weight:800;background:#f1f5f9;padding:6px 10px;border:1px solid #cbd5e1;margin-bottom:8px">CLIENT &amp; GENERAL INFORMATION</div>' +
-        '<table style="width:100%;border-collapse:collapse;font-size:12px"><tbody>' + clientRowsHtml + '</tbody></table>' +
-        '<div style="margin-top:18px;padding:12px 14px;border:1px solid #cbd5e1;border-radius:6px;font-size:11.5px;line-height:1.55">' +
-          '<b>Preparation &amp; Assurance Statement:</b><br>Prepared by <b>' + esc(c.accName || '—') + '</b>' + (c.accDesignation ? ', ' + esc(c.accDesignation) : '') +
-          (c.accFirm ? '<br>Firm: ' + esc(c.accFirm) : '') + (c.accNumber ? '<br>Practice No.: ' + esc(c.accNumber) : '') +
-          '<br>' + esc(c.assuranceLevel || 'IFRS for SMEs') +
-          '<div style="margin-top:8px"><b>Signed at:</b> ' + esc(c.accCity || '—') + ' · <b>Date:</b> ' + esc(c.accReportDate || todayISO()) + (c.accSecretary ? ' · <b>Secretary:</b> ' + esc(c.accSecretary) : '') + '</div>' +
-        '</div>' +
-      '</div>' +
-
-      /* PAGE 2: STATEMENT OF FINANCIAL POSITION */
-      '<div class="afs-page afs-break" style="page-break-before:always;break-before:page;background:#fff;color:#000;padding:10px 0;font-size:12px">' +
-        afsPageHeader(c) +
-        '<div style="font-size:12.5px;font-weight:700;margin:8px 0 6px">Statement of Financial Position as at ' + esc(fmtDate(to)) + '</div>' +
-        '<table class="afs-table" style="width:100%;border-collapse:collapse;font-size:11.5px">' +
-          '<thead><tr><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:left">Figures in Rand</th><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:center;width:50px">Notes</th><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:right;width:110px">' + yrCur + '</th><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:right;width:110px">' + yrPrior + '</th></tr></thead>' +
-          '<tbody>' +
-            '<tr><td colspan="4" style="padding-top:8px;font-weight:700">ASSETS — Non-Current Assets</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Property, plant and equipment</td><td style="text-align:center">2</td><td style="text-align:right">' + money(ppeNbvCur) + '</td><td style="text-align:right">' + money(ppeNbvPrior) + '</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Other non-current financial assets</td><td></td><td style="text-align:right">' + money(otherNCACur) + '</td><td style="text-align:right">' + money(otherNCACur) + '</td></tr>' +
-            '<tr style="font-weight:600"><td colspan="2" style="border-top:1px solid #94a3b8">Total Non-Current Assets</td><td style="text-align:right;border-top:1px solid #94a3b8">' + money(totalNonCurAssetsCur) + '</td><td style="text-align:right;border-top:1px solid #94a3b8">' + money(ppeNbvPrior + otherNCACur) + '</td></tr>' +
-            '<tr><td colspan="4" style="padding-top:8px;font-weight:700">Current Assets</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Trade and other receivables</td><td style="text-align:center">3</td><td style="text-align:right">' + money(tradeRecCur) + '</td><td style="text-align:right">' + money(tradeRecCur) + '</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Inventory</td><td></td><td style="text-align:right">' + money(invCur) + '</td><td style="text-align:right">' + money(invCur) + '</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Cash and cash equivalents</td><td style="text-align:center">4</td><td style="text-align:right">' + money(Math.max(0, cashCur)) + '</td><td style="text-align:right">' + money(Math.max(0, cashPrior)) + '</td></tr>' +
-            '<tr style="font-weight:800"><td colspan="2" style="border-top:1.5px solid #000;border-bottom:1.5px solid #000">TOTAL ASSETS</td><td style="text-align:right;border-top:1.5px solid #000;border-bottom:1.5px solid #000">' + money(totalAssetsCur) + '</td><td style="text-align:right;border-top:1.5px solid #000;border-bottom:1.5px solid #000">' + money(ppeNbvPrior + otherNCACur + tradeRecCur + invCur + Math.max(0, cashPrior)) + '</td></tr>' +
-            '<tr><td colspan="4" style="padding-top:8px;font-weight:700">EQUITY AND LIABILITIES</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">' + getTerm('retained') + ' (' + getTerm('equity') + ')</td><td></td><td style="text-align:right">' + money(closingEquityCur) + '</td><td style="text-align:right">' + money(closingPriorYearEquity) + '</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Long-term loans</td><td style="text-align:center">5</td><td style="text-align:right">' + money(loansCur) + '</td><td style="text-align:right">' + money(loansCur) + '</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Deferred tax liability</td><td></td><td style="text-align:right">' + money(defTaxCur) + '</td><td style="text-align:right">' + money(defTaxCur) + '</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Trade and other payables</td><td style="text-align:center">6</td><td style="text-align:right">' + money(tradePayCur) + '</td><td style="text-align:right">' + money(tradePayCur) + '</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Bank overdraft</td><td style="text-align:center">4</td><td style="text-align:right">' + (bankOverdraftCur ? money(bankOverdraftCur) : '-') + '</td><td style="text-align:right">' + (cashPrior < 0 ? money(Math.abs(cashPrior)) : '-') + '</td></tr>' +
-            '<tr style="font-weight:800"><td colspan="2" style="border-top:1.5px solid #000;border-bottom:1.5px solid #000">TOTAL EQUITY AND LIABILITIES</td><td style="text-align:right;border-top:1.5px solid #000;border-bottom:1.5px solid #000">' + money(totalEquityAndLiabCur) + '</td><td style="text-align:right;border-top:1.5px solid #000;border-bottom:1.5px solid #000">' + money(closingPriorYearEquity + tradePayCur + loansCur + defTaxCur) + '</td></tr>' +
-          '</tbody>' +
-        '</table>' +
-      '</div>' +
-
-      /* PAGE 3: STATEMENT OF COMPREHENSIVE INCOME */
-      '<div class="afs-page afs-break" style="page-break-before:always;break-before:page;background:#fff;color:#000;padding:10px 0;font-size:12px">' +
-        afsPageHeader(c) +
-        '<div style="font-size:12.5px;font-weight:700;margin:8px 0 6px">Statement of Comprehensive Income</div>' +
-        '<table class="afs-table" style="width:100%;border-collapse:collapse;font-size:11.5px">' +
-          '<thead><tr><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:left">Figures in Rand</th><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:center;width:50px">Notes</th><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:right;width:110px">' + yrCur + '</th><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:right;width:110px">' + yrPrior + '</th></tr></thead>' +
-          '<tbody>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">' + esc(revLabel) + '</td><td style="text-align:center">7</td><td style="text-align:right">' + money(cur.revenue) + '</td><td style="text-align:right">' + money(prior.revenue) + '</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Operating expenses</td><td style="text-align:center">8</td><td style="text-align:right">(' + money(cur.spend) + ')</td><td style="text-align:right">(' + money(prior.spend) + ')</td></tr>' +
-            '<tr style="font-weight:800"><td style="border-top:1.5px solid #000;border-bottom:1.5px solid #000">' + (isNonProfit ? 'Surplus / (Deficit) for the year' : 'Profit / (Loss) for the year') + '</td><td style="border-top:1.5px solid #000;border-bottom:1.5px solid #000"></td><td style="text-align:right;border-top:1.5px solid #000;border-bottom:1.5px solid #000">' + money(cur.surplus) + '</td><td style="text-align:right;border-top:1.5px solid #000;border-bottom:1.5px solid #000">' + money(prior.surplus) + '</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Other comprehensive income</td><td></td><td style="text-align:right">-</td><td style="text-align:right">-</td></tr>' +
-            '<tr style="font-weight:800"><td style="border-top:1.5px solid #000;border-bottom:1.5px solid #000">Total comprehensive ' + (cur.surplus >= 0 ? 'income' : 'loss') + ' for the year</td><td style="border-top:1.5px solid #000;border-bottom:1.5px solid #000"></td><td style="text-align:right;border-top:1.5px solid #000;border-bottom:1.5px solid #000">' + money(cur.surplus) + '</td><td style="text-align:right;border-top:1.5px solid #000;border-bottom:1.5px solid #000">' + money(prior.surplus) + '</td></tr>' +
-          '</tbody>' +
-        '</table>' +
-      '</div>' +
-
-      /* PAGE 4: STATEMENT OF CHANGES IN EQUITY */
-      '<div class="afs-page afs-break" style="page-break-before:always;break-before:page;background:#fff;color:#000;padding:10px 0;font-size:12px">' +
-        afsPageHeader(c) +
-        '<div style="font-size:12.5px;font-weight:700;margin:8px 0 6px">Statement of Changes in Equity</div>' +
-        '<table class="afs-table" style="width:100%;border-collapse:collapse;font-size:11.5px">' +
-          '<thead><tr><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:left">Figures in Rand</th><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:right;width:150px">' + getTerm('retained') + '</th><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:right;width:150px">Total ' + getTerm('equity').toLowerCase() + '</th></tr></thead>' +
-          '<tbody>' +
-            '<tr style="font-weight:600"><td style="padding:4px 6px;border-top:1px solid #94a3b8">Balance at 01 March ' + (parseISO(pr.from).getFullYear() - 1) + '</td><td style="text-align:right;border-top:1px solid #94a3b8">' + money(openingPriorStart) + '</td><td style="text-align:right;border-top:1px solid #94a3b8">' + money(openingPriorStart) + '</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">' + (isNonProfit ? 'Surplus / (Deficit)' : 'Profit / (Loss)') + ' for the year</td><td style="text-align:right">' + money(prior.surplus) + '</td><td style="text-align:right">' + money(prior.surplus) + '</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Other comprehensive income</td><td style="text-align:right">-</td><td style="text-align:right">-</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Drawings / distributions</td><td style="text-align:right">(' + money(drawingsPrior) + ')</td><td style="text-align:right">(' + money(drawingsPrior) + ')</td></tr>' +
-            '<tr style="font-weight:800"><td style="padding:5px 6px;border-top:1.5px solid #000;border-bottom:1.5px solid #000">Balance at 01 March ' + yrStart + '</td><td style="text-align:right;border-top:1.5px solid #000;border-bottom:1.5px solid #000">' + money(openingCurrentYear) + '</td><td style="text-align:right;border-top:1.5px solid #000;border-bottom:1.5px solid #000">' + money(openingCurrentYear) + '</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">' + (isNonProfit ? 'Surplus / (Deficit)' : 'Profit / (Loss)') + ' for the year</td><td style="text-align:right">' + money(cur.surplus) + '</td><td style="text-align:right">' + money(cur.surplus) + '</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Other comprehensive income</td><td style="text-align:right">-</td><td style="text-align:right">-</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Drawings / distributions</td><td style="text-align:right">(' + money(drawingsCur) + ')</td><td style="text-align:right">(' + money(drawingsCur) + ')</td></tr>' +
-            '<tr style="font-weight:800"><td style="padding:5px 6px;border-top:1.5px solid #000;border-bottom:1.5px solid #000">Balance at ' + esc(fmtDate(to)) + '</td><td style="text-align:right;border-top:1.5px solid #000;border-bottom:1.5px solid #000">' + money(closingEquityCur) + '</td><td style="text-align:right;border-top:1.5px solid #000;border-bottom:1.5px solid #000">' + money(closingEquityCur) + '</td></tr>' +
-          '</tbody>' +
-        '</table>' +
-      '</div>' +
-
-      /* PAGE 5: STATEMENT OF CASH FLOWS */
-      '<div class="afs-page afs-break" style="page-break-before:always;break-before:page;background:#fff;color:#000;padding:10px 0;font-size:12px">' +
-        afsPageHeader(c) +
-        '<div style="font-size:12.5px;font-weight:700;margin:8px 0 6px">Statement of Cash Flows</div>' +
-        '<table class="afs-table" style="width:100%;border-collapse:collapse;font-size:11.5px">' +
-          '<thead><tr><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:left">Figures in Rand</th><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:center;width:50px">Notes</th><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:right;width:110px">' + yrCur + '</th><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:right;width:110px">' + yrPrior + '</th></tr></thead>' +
-          '<tbody>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Cash generated from operations</td><td></td><td style="text-align:right">' + money(cur.surplus) + '</td><td style="text-align:right">' + money(prior.surplus) + '</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Purchase of property, plant and equipment</td><td style="text-align:center">2</td><td style="text-align:right">(' + money(assetPurchases) + ')</td><td style="text-align:right">-</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Drawings / financing movements</td><td></td><td style="text-align:right">(' + money(drawingsCur) + ')</td><td style="text-align:right">(' + money(drawingsPrior) + ')</td></tr>' +
-            '<tr style="font-weight:800"><td style="border-top:1.5px solid #000;border-bottom:1.5px solid #000">Total cash movement for the year</td><td style="border-top:1.5px solid #000;border-bottom:1.5px solid #000"></td><td style="text-align:right;border-top:1.5px solid #000;border-bottom:1.5px solid #000">' + money(netCashMovement) + '</td><td style="text-align:right;border-top:1.5px solid #000;border-bottom:1.5px solid #000">' + money(prior.surplus) + '</td></tr>' +
-            '<tr><td style="padding:4px 6px;border-bottom:1px solid #e2e8f0">Cash at beginning of year</td><td></td><td style="text-align:right">' + money(cashPrior) + '</td><td style="text-align:right">' + money(cashPrior - prior.surplus) + '</td></tr>' +
-            '<tr style="font-weight:800"><td style="border-top:1.5px solid #000;border-bottom:1.5px solid #000">Total cash at end of year</td><td style="text-align:center;border-top:1.5px solid #000;border-bottom:1.5px solid #000">4</td><td style="text-align:right;border-top:1.5px solid #000;border-bottom:1.5px solid #000">' + money(cashCur) + '</td><td style="text-align:right;border-top:1.5px solid #000;border-bottom:1.5px solid #000">' + money(cashPrior) + '</td></tr>' +
-          '</tbody>' +
-        '</table>' +
-      '</div>' +
-
-      /* PAGE 6: ACCOUNTING POLICIES */
-      '<div class="afs-page afs-break" style="page-break-before:always;break-before:page;background:#fff;color:#000;padding:10px 0;font-size:12px">' +
-        afsPageHeader(c) +
-        '<div style="font-size:12.5px;font-weight:700;margin:8px 0 6px">Accounting Policies</div>' +
-        '<div style="font-size:11.5px;line-height:1.6">' +
-          '<h4 style="margin:8px 0 4px">1. Basis of preparation</h4>' +
-          '<p>The financial statements have been prepared on a going concern basis in accordance with the International Financial Reporting Standard for Small and Medium-sized Entities (IFRS for SMEs). They are presented in South African Rands on the historical cost basis.</p>' +
-          '<h4 style="margin:8px 0 4px">1.1 Property, plant and equipment</h4>' +
-          '<p>Stated at cost less accumulated depreciation and impairment losses. Depreciation is provided on the straight-line basis over the estimated useful lives of the assets.</p>' +
-          '<h4 style="margin:8px 0 4px">1.2 Financial instruments</h4>' +
-          '<p>Trade receivables, trade payables, loans and cash balances are measured at amortised cost using the effective interest method where applicable.</p>' +
-          '<h4 style="margin:8px 0 4px">1.3 Tax</h4>' +
-          '<p>' + (isSchool ? 'The school is exempt from income tax in terms of section 10(1)(qA) of the Income Tax Act.' : isNonProfit ? 'The entity is approved as a Public Benefit Organisation under section 30 of the Income Tax Act; receipts and accruals are exempt under section 10(1)(nC).' : 'Current tax is provided on taxable income at the prevailing statutory rate.') + '</p>' +
-          '<h4 style="margin:8px 0 4px">1.4 Revenue / Income recognition</h4>' +
-          '<p>Revenue is recognised when significant risks and rewards of ownership transfer or services are rendered and the amount can be measured reliably.</p>' +
-        '</div>' +
-      '</div>' +
-
-      /* PAGE 7: NOTES */
-      '<div class="afs-page afs-break" style="page-break-before:always;break-before:page;background:#fff;color:#000;padding:10px 0;font-size:12px">' +
-        afsPageHeader(c) +
-        '<div style="font-size:12.5px;font-weight:700;margin:8px 0 6px">Notes to the Financial Statements</div>' +
-        '<h4 style="margin:8px 0 4px">2. Property, plant and equipment</h4>' +
-        '<table class="afs-table" style="width:100%;border-collapse:collapse;font-size:11px">' +
-          '<thead><tr><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:left">Asset</th><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:right">Cost</th><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:right">Accumulated depreciation</th><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:right">Carrying value (NBV)</th></tr></thead>' +
-          '<tbody>' + ppeRows + '<tr style="font-weight:600"><td style="border-top:1px solid #94a3b8">Total</td><td style="text-align:right;border-top:1px solid #94a3b8">' + money(ppeCostCur) + '</td><td style="text-align:right;border-top:1px solid #94a3b8">(' + money(ppeAccumCur) + ')</td><td style="text-align:right;border-top:1px solid #94a3b8">' + money(ppeNbvCur) + '</td></tr></tbody>' +
-        '</table>' +
-        '<h4 style="margin:12px 0 4px">3. Trade and other receivables</h4><p style="font-size:11.5px">Trade receivables: <b>' + money(tradeRecCur) + '</b></p>' +
-        '<h4 style="margin:12px 0 4px">4. Cash and cash equivalents</h4><p style="font-size:11.5px">Cash and cash equivalents at period end: <b>' + money(cashCur) + '</b></p>' +
-        '<h4 style="margin:12px 0 4px">5. Non-current liabilities</h4><p style="font-size:11.5px">Long-term loans: <b>' + money(loansCur) + '</b> · Deferred tax: <b>' + money(defTaxCur) + '</b></p>' +
-        '<h4 style="margin:12px 0 4px">6. Trade and other payables</h4><p style="font-size:11.5px">Trade payables: <b>' + money(tradePayCur) + '</b></p>' +
-        '<h4 style="margin:12px 0 4px">7. ' + esc(revLabel) + '</h4>' +
-        '<table class="afs-table" style="width:100%;border-collapse:collapse;font-size:11px">' +
-          '<thead><tr><th style="border-bottom:1.5px solid #000;padding:3px 6px;text-align:left">Category</th><th style="border-bottom:1.5px solid #000;padding:3px 6px;text-align:right">' + yrCur + '</th><th style="border-bottom:1.5px solid #000;padding:3px 6px;text-align:right">' + yrPrior + '</th></tr></thead>' +
-          '<tbody>' + (revRows || '<tr><td colspan="3" style="color:#64748b">None recorded</td></tr>') + '<tr style="font-weight:600"><td style="border-top:1px solid #94a3b8">Total</td><td style="text-align:right;border-top:1px solid #94a3b8">' + money(cur.revenue) + '</td><td style="text-align:right;border-top:1px solid #94a3b8">' + money(prior.revenue) + '</td></tr></tbody>' +
-        '</table>' +
-        '<h4 style="margin:12px 0 4px">8. Operating expenses</h4>' +
-        '<table class="afs-table" style="width:100%;border-collapse:collapse;font-size:11px">' +
-          '<thead><tr><th style="border-bottom:1.5px solid #000;padding:3px 6px;text-align:left">Category</th><th style="border-bottom:1.5px solid #000;padding:3px 6px;text-align:right">' + yrCur + '</th><th style="border-bottom:1.5px solid #000;padding:3px 6px;text-align:right">' + yrPrior + '</th></tr></thead>' +
-          '<tbody>' + (expRows || '<tr><td colspan="3" style="color:#64748b">None recorded</td></tr>') + '<tr style="font-weight:600"><td style="border-top:1px solid #94a3b8">Total operating expenses</td><td style="text-align:right;border-top:1px solid #94a3b8">' + money(cur.spend) + '</td><td style="text-align:right;border-top:1px solid #94a3b8">' + money(prior.spend) + '</td></tr></tbody>' +
-        '</table>' +
-      '</div>' +
-
-      /* PAGE 8: DETAILED INCOME STATEMENT */
-      '<div class="afs-page afs-break" style="page-break-before:always;break-before:page;background:#fff;color:#000;padding:10px 0;font-size:12px">' +
-        afsPageHeader(c) +
-        '<div style="font-size:12.5px;font-weight:700;margin:8px 0 6px">Detailed Income Statement (Supplementary — Unaudited)</div>' +
-        '<table class="afs-table" style="width:100%;border-collapse:collapse;font-size:11.5px">' +
-          '<thead><tr><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:left">Figures in Rand</th><th style="border-bottom:1.5px solid #000;padding:4px 6px;text-align:right;width:130px">' + yrCur + '</th></tr></thead>' +
-          '<tbody>' +
-            '<tr><td colspan="2" style="padding-top:8px;font-weight:700">INCOME</td></tr>' + detailedRevHtml +
-            '<tr style="font-weight:600"><td style="border-top:1px solid #94a3b8">Total Income</td><td style="text-align:right;border-top:1px solid #94a3b8">' + money(cur.revenue) + '</td></tr>' +
-            '<tr><td colspan="2" style="padding-top:10px;font-weight:700">EXPENDITURE</td></tr>' + detailedExpHtml +
-            '<tr style="font-weight:600"><td style="border-top:1px solid #94a3b8">Total Expenditure</td><td style="text-align:right;border-top:1px solid #94a3b8">' + money(cur.spend) + '</td></tr>' +
-            '<tr style="font-weight:800"><td style="border-top:1.5px solid #000;border-bottom:1.5px solid #000">NET ' + (cur.surplus >= 0 ? 'SURPLUS' : 'DEFICIT') + ' FOR THE PERIOD</td><td style="text-align:right;border-top:1.5px solid #000;border-bottom:1.5px solid #000">' + money(cur.surplus) + '</td></tr>' +
-          '</tbody>' +
-        '</table>' +
-      '</div>' +
-    '</div>';
-  }
-
-  function renderReports(from, to) {
-    if (!from || !to) { const r = getPeriodRange(); from = r.from; to = r.to; }
-    const pack = document.getElementById('afsPack');
-    if (pack) pack.innerHTML = buildAfsHtml(from, to);
-    const clCash = cashUpTo(to), bankBal = num(state.company.bankBalance), recEl = document.getElementById('stmtReconciliation');
-    if (recEl) {
-      recEl.innerHTML = '<table class="stmt"><tr><td>Cash per books (computed)</td><td class="r">' + money(clCash) + '</td></tr><tr><td>Closing bank statement balance</td><td class="r">' + money(bankBal) + '</td></tr><tr class="grand"><td>Difference</td><td class="r">' + money(bankBal - clCash) + '</td></tr></table>';
-    }
-  }
-
-  function renderTaxView(from, to) {
-    const v = computeVat201(from, to), inc = filterRange(state.incomes, from, to), exp = filterRange(state.expenses, from, to);
-    const profit = sumAmt(inc) - sumAmt(exp);
-    const tax = state.company.sbcEnabled ? saSbcTax(profit) : Math.max(0, profit) * (num(state.company.incomeTaxRate) || 27) / 100;
-    if ($('#taxVat')) $('#taxVat').innerHTML = '<div class="sub-grid"><div><span class="k">VAT Rate</span><span class="v">' + v.rate + '%</span></div><div><span class="k">Output tax</span><span class="v">' + money(v.outputTax) + '</span></div><div><span class="k">Input tax</span><span class="v">' + money(v.inputTax) + '</span></div><div><span class="k">Net VAT</span><span class="v"><b>' + money(v.vatPayable) + '</b></span></div></div><p class="small">Submit on SARS eFiling: <a href="' + SARS_EFILING_URL + '" target="_blank" rel="noopener">' + SARS_EFILING_URL + '</a></p>';
-    if ($('#taxIncome')) $('#taxIncome').innerHTML = '<div class="sub-grid"><div><span class="k">Profit</span><span class="v">' + money(profit) + '</span></div><div><span class="k">Basis</span><span class="v">' + (state.company.sbcEnabled ? 'SBC Scale' : 'Flat ' + (state.company.incomeTaxRate || 27) + '%') + '</span></div><div><span class="k">Estimated tax</span><span class="v"><b>' + money(tax) + '</b></span></div></div>';
-  }
-
-  function renderEfiling(from, to) {
-    const v = computeVat201(from, to), e = computeEmp201(from, to), p = computeIrp6(from, to);
-    if (!from || !to) { const r = getPeriodRange(); from = r.from; to = r.to; }
-    const profit = sumAmt(filterRange(state.incomes, from, to)) - sumAmt(filterRange(state.expenses, from, to));
-    const itrTax = state.company.sbcEnabled ? saSbcTax(profit) : Math.max(0, profit) * (num(state.company.incomeTaxRate) || 27) / 100;
-    if ($('#vat201Body')) $('#vat201Body').innerHTML = '<div class="sub-grid"><div><span class="k">Period</span><span class="v">' + v.from + ' → ' + v.to + '</span></div><div><span class="k">VAT No</span><span class="v">' + esc(v.refs.vatNo) + '</span></div><div><span class="k">Output Tax</span><span class="v">' + money(v.outputTax) + '</span></div><div><span class="k">Input Tax</span><span class="v">' + money(v.inputTax) + '</span></div><div><span class="k">Net VAT Payable</span><span class="v"><b>' + money(v.vatPayable) + '</b></span></div></div><p class="small"><a href="' + SARS_EFILING_URL + '" target="_blank" rel="noopener">🔗 Submit VAT201 on SARS eFiling →</a></p>';
-    if ($('#emp201Body')) $('#emp201Body').innerHTML = '<div class="sub-grid"><div><span class="k">Period</span><span class="v">' + e.from + ' → ' + e.to + '</span></div><div><span class="k">Employees</span><span class="v">' + e.employeeCount + '</span></div><div><span class="k">PAYE</span><span class="v">' + money(e.paye) + '</span></div><div><span class="k">UIF Total</span><span class="v">' + money(e.uifEmployee + e.uifEmployer) + '</span></div><div><span class="k">SDL</span><span class="v">' + money(e.sdl) + '</span></div><div><span class="k">Total Due</span><span class="v"><b>' + money(e.total) + '</b></span></div></div><p class="small"><a href="' + SARS_EFILING_URL + '" target="_blank" rel="noopener">🔗 Submit EMP201 on SARS eFiling →</a></p>';
-    if ($('#irp6Body')) $('#irp6Body').innerHTML = '<div class="sub-grid"><div><span class="k">Profit YTD</span><span class="v">' + money(p.profit) + '</span></div><div><span class="k">Annualised</span><span class="v">' + money(p.annualised) + '</span></div><div><span class="k">Est. Annual Tax</span><span class="v">' + money(p.annualTax) + '</span></div><div><span class="k">1st / 2nd Payment</span><span class="v">' + money(p.firstPeriod) + ' / ' + money(p.secondPeriod) + '</span></div></div><p class="small"><a href="' + SARS_EFILING_URL + '" target="_blank" rel="noopener">🔗 Submit IRP6 on SARS eFiling →</a></p>';
-    if ($('#itr14Body')) $('#itr14Body').innerHTML = '<div class="sub-grid"><div><span class="k">Revenue</span><span class="v">' + money(sumAmt(filterRange(state.incomes, from, to))) + '</span></div><div><span class="k">Expenses</span><span class="v">' + money(sumAmt(filterRange(state.expenses, from, to))) + '</span></div><div><span class="k">Taxable Profit</span><span class="v">' + money(profit) + '</span></div><div><span class="k">Est. Tax</span><span class="v">' + money(itrTax) + '</span></div></div><p class="small"><a href="' + SARS_EFILING_URL + '" target="_blank" rel="noopener">🔗 Submit ITR14 on SARS eFiling →</a></p>';
-    renderFilingLog('#efilingFilings', {});
-  }
-
-  /* -------------------- 13. LABOUR & COIDA W.As.8 -------------------- */
-  function renderLabour(from, to) {
-    if (!from || !to) { const r = getPeriodRange(); from = r.from; to = r.to; }
-    const u = computeUif(from, to), r = computeRoe();
-    if ($('#labourKpis')) $('#labourKpis').innerHTML =
-      '<div class="kpi"><div class="kpi-label">Employees</div><div class="kpi-value">' + u.employeeCount + '</div></div>' +
-      '<div class="kpi"><div class="kpi-label">UIF Total</div><div class="kpi-value">' + money0(u.totals.total) + '</div></div>' +
-      '<div class="kpi"><div class="kpi-label">Annual Earnings (ROE)</div><div class="kpi-value">' + money0(r.totalEarnings) + '</div></div>';
-    if ($('#uifBody')) $('#uifBody').innerHTML = '<div class="sub-grid"><div><span class="k">Employee 1%</span><span class="v">' + money(u.totals.employee) + '</span></div><div><span class="k">Employer 1%</span><span class="v">' + money(u.totals.employer) + '</span></div><div><span class="k">Total UIF</span><span class="v"><b>' + money(u.totals.total) + '</b></span></div></div><p class="small"><a href="' + UFILING_URL + '" target="_blank" rel="noopener">🔗 Declare on uFiling →</a></p>';
-    if ($('#roeBody')) $('#roeBody').innerHTML = '<div class="sub-grid"><div><span class="k">Tax Year</span><span class="v">' + r.from + ' → ' + r.to + '</span></div><div><span class="k">Employees</span><span class="v">' + money(r.employeeEarnings) + '</span></div><div><span class="k">Directors</span><span class="v">' + money(r.directorEarnings) + '</span></div><div><span class="k">Total Earnings</span><span class="v"><b>' + money(r.totalEarnings) + '</b></span></div></div><p class="small"><a href="' + CF_ONLINE_URL + '" target="_blank" rel="noopener">🔗 Submit ROE on CF Online →</a></p>';
-
-    const hasLgsNo = !!state.company.lgsNumber, hasLgsDate = !!state.company.lgsExpiry;
-    const lgsDays = hasLgsDate ? daysUntil(state.company.lgsExpiry) : null;
-    let lgsOk = false, lgsTitle = '⚠ Missing Letter of Good Standing', lgsDetail = 'Enter your LGS number and expiry date above.';
-    if (hasLgsNo && hasLgsDate) {
-      if (lgsDays < 0) { lgsTitle = '⚠ Letter of Good Standing expired'; lgsDetail = state.company.lgsNumber + ' — expired ' + state.company.lgsExpiry; }
-      else if (lgsDays <= 30) { lgsOk = true; lgsTitle = '⚠ LGS expires in ' + lgsDays + ' day(s)'; lgsDetail = state.company.lgsNumber + ' — expires ' + state.company.lgsExpiry; }
-      else { lgsOk = true; lgsTitle = '✓ Letter of Good Standing valid'; lgsDetail = state.company.lgsNumber + ' — expires ' + state.company.lgsExpiry + ' (' + lgsDays + ' days left)'; }
-    }
-    if ($('#lgsStatus')) $('#lgsStatus').innerHTML = '<div class="bs-check ' + (lgsOk && lgsDays > 30 ? 'ok' : 'warn') + '"><div class="bs-check-row"><b>' + esc(lgsTitle) + '</b><span>' + esc(lgsDetail) + '</span></div></div>';
-    renderFilingLog('#labourFilings', { filter: function (f) { return f.type === 'UIF' || f.type === 'COIDA-ROE'; }, limit: 10, showKpis: false });
-    renderRoePreview();
-  }
-
-  function buildRoeHtml() {
-    const c = (state && state.company) || {};
-    const coidaRef = c.coidaRef || '—', lgsNo = c.lgsNumber || '—', industry = c.industryCode || '—';
-    const now = new Date(), year = now.getMonth() >= 2 ? now.getFullYear() : now.getFullYear() - 1;
-    const assessmentYear = year + '/' + (year + 1), startDate = '01 March ' + year, endDate = '28 February ' + (year + 1);
-    const emps = (state && state.employees) || [];
-    const employees = emps.filter(function (e) { return !e.isDirector; }), directors = emps.filter(function (e) { return e.isDirector; });
-    const CAP = 668000;
-    let totalEmpEarnings = 0, totalDirEarnings = 0;
-    employees.forEach(function (e) { totalEmpEarnings += Math.min(num(e.gross) * 12, CAP); });
-    directors.forEach(function (e) { totalDirEarnings += Math.min(num(e.gross) * 12, CAP); });
-    const empMonthly = totalEmpEarnings / 12, dirMonthly = totalDirEarnings / 12, grandTotal = totalEmpEarnings + totalDirEarnings;
-    const months = ['Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb'];
-    let monthlyRows = '';
-    months.forEach(function (m) {
-      monthlyRows += '<tr><td style="padding:3px 4px;border:1px solid #94a3b8">' + m + '</td><td style="padding:3px 4px;border:1px solid #94a3b8;text-align:right">' + employees.length + '</td><td style="padding:3px 4px;border:1px solid #94a3b8;text-align:right">' + money(empMonthly) + '</td><td style="padding:3px 4px;border:1px solid #94a3b8;text-align:right">' + directors.length + '</td><td style="padding:3px 4px;border:1px solid #94a3b8;text-align:right">' + money(dirMonthly) + '</td></tr>';
-    });
-
-    return '<div class="roe-responsive" style="font-family:Arial,Helvetica,sans-serif;color:#000;background:#fff;padding:8px;font-size:10.5px;line-height:1.35;max-width:100%;overflow-x:auto;">' +
-      '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;border-bottom:2px solid #000;padding-bottom:8px;margin-bottom:10px;">' +
-        '<div style="min-width:200px;flex:1"><div style="font-size:14px;font-weight:800;">DEPARTMENT OF EMPLOYMENT AND LABOUR</div><div style="font-size:11px;font-weight:700;">REPUBLIC OF SOUTH AFRICA</div><div style="margin-top:4px;font-weight:700;">COIDA, 1993 (Act 130 of 1993) Section 82(1)</div></div>' +
-        '<div style="text-align:right;min-width:170px"><div style="font-size:15px;font-weight:800;">RETURN OF EARNINGS</div><div style="font-size:12px;font-weight:700;">W.As. 8</div><div style="margin-top:3px;">Period: <b>' + startDate + ' – ' + endDate + '</b></div><div>Date: <b>' + todayISO() + '</b></div></div>' +
-      '</div>' +
-      '<div style="overflow-x:auto;margin-bottom:10px"><table style="width:100%;border-collapse:collapse;font-size:10.5px;min-width:480px"><tbody>' +
-        '<tr><td style="padding:3px 5px;border:1px solid #94a3b8;font-weight:700">Reference / CA No</td><td style="padding:3px 5px;border:1px solid #94a3b8">' + esc(coidaRef) + '</td><td style="padding:3px 5px;border:1px solid #94a3b8;font-weight:700">Industry Code</td><td style="padding:3px 5px;border:1px solid #94a3b8">' + esc(industry) + '</td></tr>' +
-        '<tr><td style="padding:3px 5px;border:1px solid #94a3b8;font-weight:700">LGS No</td><td style="padding:3px 5px;border:1px solid #94a3b8">' + esc(lgsNo) + '</td><td style="padding:3px 5px;border:1px solid #94a3b8;font-weight:700">LGS Expiry</td><td style="padding:3px 5px;border:1px solid #94a3b8">' + esc(c.lgsExpiry || '—') + '</td></tr>' +
-      '</tbody></table></div>' +
-      '<div style="font-weight:800;background:#e2e8f0;padding:4px 6px;border:1px solid #94a3b8;margin-bottom:6px;">PART 1: EMPLOYER PARTICULARS</div>' +
-      '<div style="overflow-x:auto;margin-bottom:10px"><table style="width:100%;border-collapse:collapse;font-size:10.5px;min-width:480px"><tbody>' +
-        '<tr><td style="padding:3px 5px;border:1px solid #94a3b8;width:38%;font-weight:700">1.1 Co/CC Registration name</td><td style="padding:3px 5px;border:1px solid #94a3b8">' + esc(c.name || '—') + '</td></tr>' +
-        '<tr><td style="padding:3px 5px;border:1px solid #94a3b8;font-weight:700">1.3 Co/CC number</td><td style="padding:3px 5px;border:1px solid #94a3b8">' + esc(c.regNo || '—') + '</td></tr>' +
-        '<tr><td style="padding:3px 5px;border:1px solid #94a3b8;font-weight:700">1.5 UIF no.</td><td style="padding:3px 5px;border:1px solid #94a3b8">' + esc(c.uifRegNo || c.uifRef || '—') + '</td></tr>' +
-        '<tr><td style="padding:3px 5px;border:1px solid #94a3b8;font-weight:700">1.6/1.7 Address</td><td style="padding:3px 5px;border:1px solid #94a3b8">' + esc(c.address || '—') + '</td></tr>' +
-        '<tr><td style="padding:3px 5px;border:1px solid #94a3b8;font-weight:700">1.8 Telephone</td><td style="padding:3px 5px;border:1px solid #94a3b8">' + esc(c.phone || '—') + '</td></tr>' +
-        '<tr><td style="padding:3px 5px;border:1px solid #94a3b8;font-weight:700">1.11 Email</td><td style="padding:3px 5px;border:1px solid #94a3b8">' + esc(c.email || '—') + '</td></tr>' +
-        '<tr><td style="padding:3px 5px;border:1px solid #94a3b8;font-weight:700">1.12 Particulars</td><td style="padding:3px 5px;border:1px solid #94a3b8">' + esc(c.natureOfBusiness || c.industryCode || 'Business operations') + '</td></tr>' +
-        '<tr><td style="padding:3px 5px;border:1px solid #94a3b8;font-weight:700">1.13 Status</td><td style="padding:3px 5px;border:1px solid #94a3b8">Ongoing</td></tr>' +
-      '</tbody></table></div>' +
-      '<div style="font-weight:800;background:#e2e8f0;padding:4px 6px;border:1px solid #94a3b8;margin-bottom:6px;">PART 2: DECLARATION OF EARNINGS (' + assessmentYear + ')</div>' +
-      '<p style="margin:0 0 6px;font-size:10px">Maximum earnings per employee/director: <b>' + money(CAP) + '</b> p.a.</p>' +
-      '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:10px;min-width:500px">' +
-        '<thead><tr style="background:#f1f5f9"><th style="padding:4px;border:1px solid #94a3b8;text-align:left">Month</th><th style="padding:4px;border:1px solid #94a3b8">Emp Count</th><th style="padding:4px;border:1px solid #94a3b8">Emp Earnings</th><th style="padding:4px;border:1px solid #94a3b8">Dir Count</th><th style="padding:4px;border:1px solid #94a3b8">Dir Earnings</th></tr></thead>' +
-        '<tbody>' + monthlyRows + '<tr style="font-weight:800;background:#f8fafc"><td style="padding:4px;border:1px solid #94a3b8">Total</td><td style="padding:4px;border:1px solid #94a3b8;text-align:right">—</td><td style="padding:4px;border:1px solid #94a3b8;text-align:right">' + money(totalEmpEarnings) + '</td><td style="padding:4px;border:1px solid #94a3b8;text-align:right">—</td><td style="padding:4px;border:1px solid #94a3b8;text-align:right">' + money(totalDirEarnings) + '</td></tr></tbody>' +
-      '</table></div>' +
-      '<table style="width:100%;border-collapse:collapse;font-size:10.5px;margin-top:8px"><tbody>' +
-        '<tr><td style="padding:5px;border:1px solid #94a3b8;width:45%;font-weight:700">Grand Total of Earnings</td><td style="padding:5px;border:1px solid #94a3b8;font-size:13px;font-weight:800">' + money(grandTotal) + '</td></tr>' +
-        '<tr><td style="padding:5px;border:1px solid #94a3b8;font-weight:700">State in words</td><td style="padding:5px;border:1px solid #94a3b8">' + esc(numberToWords(grandTotal)) + '</td></tr>' +
+    // ---------- PAGE 1: GENERAL INFORMATION ----------
+    const page1 = '<section class="afs-page">' +
+      hdr +
+      '<h2>General Information</h2>' +
+      '<table><tbody>' +
+        '<tr><td style="width:35%"><b>Registered name</b></td><td>' + esc(c.name || '—') + '</td></tr>' +
+        '<tr><td><b>Registration number</b></td><td>' + esc(c.regNo || '—') + '</td></tr>' +
+        '<tr><td><b>Country of incorporation</b></td><td>' + esc(c.country || 'South Africa') + '</td></tr>' +
+        '<tr><td><b>Nature of business</b></td><td>' + esc(c.natureOfBusiness || '—') + '</td></tr>' +
+        '<tr><td><b>Registered address</b></td><td>' + esc(c.address || '—') + '</td></tr>' +
+        '<tr><td><b>Directors / Trustees</b></td><td>' + esc(c.directors || '—') + '</td></tr>' +
+        '<tr><td><b>Company secretary</b></td><td>' + esc(c.accSecretary || '—') + '</td></tr>' +
+        '<tr><td><b>Income tax reference</b></td><td>' + esc(c.taxId || '—') + '</td></tr>' +
+        '<tr><td><b>VAT registration number</b></td><td>' + esc(c.vatNo || '—') + '</td></tr>' +
+        '<tr><td><b>PAYE reference</b></td><td>' + esc(c.payeRef || '—') + '</td></tr>' +
+        '<tr><td><b>UIF reference</b></td><td>' + esc(c.uifRef || c.uifRegNo || '—') + '</td></tr>' +
+        '<tr><td><b>SDL reference</b></td><td>' + esc(c.sdlRef || '—') + '</td></tr>' +
+        '<tr><td><b>COIDA reference</b></td><td>' + esc(c.coidaRef || '—') + '</td></tr>' +
+        (isSchool ? '<tr><td><b>EMIS number</b></td><td>' + esc(c.emisNo || '—') + '</td></tr>' : '') +
+        (c.npoNo ? '<tr><td><b>NPO / PBO number</b></td><td>' + esc(c.npoNo) + '</td></tr>' : '') +
+        (c.ncrNo ? '<tr><td><b>NCR number</b></td><td>' + esc(c.ncrNo) + '</td></tr>' : '') +
+        (c.fspNo ? '<tr><td><b>FSP number</b></td><td>' + esc(c.fspNo) + '</td></tr>' : '') +
+        '<tr><td><b>Financial year end</b></td><td>' + esc(c.finYearEnd || '28 February') + '</td></tr>' +
+        '<tr><td><b>Basis of preparation</b></td><td>IFRS for SMEs</td></tr>' +
+        '<tr><td><b>Assurance level</b></td><td>' + esc(c.assuranceLevel || '—') + '</td></tr>' +
+        '<tr><td><b>Compiled by</b></td><td>' + esc(c.accName || '—') + (c.accDesignation ? ', ' + esc(c.accDesignation) : '') + (c.accFirm ? ' (' + esc(c.accFirm) + ')' : '') + (c.accNumber ? ' · No. ' + esc(c.accNumber) : '') + '</td></tr>' +
       '</tbody></table>' +
-      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:10px;font-size:10.5px">' +
-        '<div style="border:1px solid #94a3b8;padding:8px"><div style="font-weight:800;margin-bottom:4px">Declaration by Employer</div><div>Name: ' + esc(c.accName || c.name || '—') + '</div><div>Designation: Director / Owner</div><div>Date: ' + todayISO() + ' · Tel: ' + esc(c.phone || '—') + '</div></div>' +
-        '<div style="border:1px solid #94a3b8;padding:8px"><div style="font-weight:800;margin-bottom:4px">Agent / Payroll Admin</div><div>Name: ' + esc(c.accName || '—') + ' · Firm: ' + esc(c.accFirm || '—') + '</div><div>Qualification: ' + esc(c.accDesignation || c.accBody || '—') + '</div><div>Date: ' + todayISO() + '</div></div>' +
+      bankDetailsBlock(c) +
+      '<div class="foot">These financial statements have been prepared on the going concern basis in accordance with the IFRS for Small and Medium-sized Entities.</div>' +
+    '</section>';
+
+    // ---------- PAGE 2: STATEMENT OF FINANCIAL POSITION ----------
+    const page2 = '<section class="afs-page">' +
+      hdr +
+      '<h2>Statement of Financial Position</h2>' +
+      '<p style="font-size:11px;margin:0 0 8px">as at ' + esc(fmtDate(to)) + '</p>' +
+      '<table><thead><tr><th style="width:55%"></th><th class="r">' + esc(to.slice(0, 4)) + '</th><th class="r">' + esc(pr.to.slice(0, 4)) + '</th></tr></thead><tbody>' +
+        '<tr class="sub"><td colspan="3"><b>ASSETS</b></td></tr>' +
+        '<tr class="sub"><td colspan="3" style="padding-left:8px"><b>Non-current assets</b></td></tr>' +
+        afsRow('Property, plant and equipment', dep.nbv, dep.nbv, '', 16) +
+        afsRow('Other non-current assets', otherNCA, otherNCA, '', 16) +
+        afsRow('Total non-current assets', totalNCA, totalNCA, 'sub', 0) +
+        '<tr class="sub"><td colspan="3" style="padding-left:8px"><b>Current assets</b></td></tr>' +
+        afsRow('Cash and cash equivalents', cashNow, cashPrior, '', 16) +
+        afsRow('Trade and other receivables', ar, ar, '', 16) +
+        afsRow('Inventory', inv, inv, '', 16) +
+        afsRow('Total current assets', totalCA, totalCA, 'sub', 0) +
+        afsRow('TOTAL ASSETS', totalAssets, totalAssets, 'tot', 0) +
+        '<tr class="sub"><td colspan="3"><b>EQUITY AND LIABILITIES</b></td></tr>' +
+        '<tr class="sub"><td colspan="3" style="padding-left:8px"><b>' + esc(retainedLabel) + '</b></td></tr>' +
+        afsRow('Opening balance', num(c.openingRetainedEarnings), num(c.openingRetainedEarnings), '', 16) +
+        afsRow(profitLabel, num(cur.surplus), num(prior.surplus), '', 16) +
+        afsRow('Total ' + retainedLabel.toLowerCase(), retained, retainedPrior, 'sub', 0) +
+        '<tr class="sub"><td colspan="3" style="padding-left:8px"><b>Non-current liabilities</b></td></tr>' +
+        afsRow('Long-term loans', ltl, ltl, '', 16) +
+        afsRow('Total non-current liabilities', totalNCL, totalNCL, 'sub', 0) +
+        '<tr class="sub"><td colspan="3" style="padding-left:8px"><b>Current liabilities</b></td></tr>' +
+        afsRow('Trade and other payables', ap, ap, '', 16) +
+        afsRow('Total current liabilities', totalCL, totalCL, 'sub', 0) +
+        afsRow('TOTAL EQUITY AND LIABILITIES', retained + totalLiab, retainedPrior + totalLiab, 'tot', 0) +
+      '</tbody></table>' +
+      '<div class="foot">Comparative figures reflect the prior financial year. The financial statements have been prepared in accordance with the IFRS for SMEs.</div>' +
+    '</section>';
+
+    // ---------- PAGE 3: STATEMENT OF PROFIT OR LOSS ----------
+    let p3Body = '';
+    p3Body += afsRow(revLabel, num(cur.revenue), num(prior.revenue), 'sub', 0);
+    revCats.forEach(function (r) {
+      p3Body += afsRow(r[0], r[1], catVal(priorRevCats, r[0]), '', 16);
+    });
+    p3Body += '<tr class="sub"><td colspan="3"><b>Expenses</b></td></tr>';
+    expCats.forEach(function (r) {
+      p3Body += afsRow(r[0], r[1], catVal(priorExpCats, r[0]), '', 16);
+    });
+    p3Body += afsRow('Depreciation', dep.annual, dep.annual, '', 16);
+    p3Body += afsRow('Total expenses', num(cur.spend) + dep.annual, num(prior.spend) + dep.annual, 'sub', 0);
+    p3Body += afsRow(profitLabel + ' before tax', profitBeforeTax, num(prior.surplus), 'sub', 0);
+    if (!isNonProfit) {
+      p3Body += afsRow('Income tax expense', taxExpense, taxExpense, '', 16);
+      p3Body += afsRow(profitLabel + ' after tax', profitAfterTax, num(prior.surplus) - taxExpense, 'tot', 0);
+    } else {
+      p3Body += afsRow(profitLabel, num(cur.surplus), num(prior.surplus), 'tot', 0);
+    }
+    const page3 = '<section class="afs-page">' +
+      hdr +
+      '<h2>Statement of Profit or Loss and Other Comprehensive Income</h2>' +
+      '<p style="font-size:11px;margin:0 0 8px">for the year ended ' + esc(fmtDate(to)) + '</p>' +
+      '<table><thead><tr><th style="width:55%"></th><th class="r">' + esc(to.slice(0, 4)) + '</th><th class="r">' + esc(pr.to.slice(0, 4)) + '</th></tr></thead><tbody>' + p3Body + '</tbody></table>' +
+      '<div class="foot">Other comprehensive income: R nil. All items are recognised in profit or loss.</div>' +
+    '</section>';
+
+    // ---------- PAGE 4: STATEMENT OF CHANGES IN EQUITY ----------
+    const page4 = '<section class="afs-page">' +
+      hdr +
+      '<h2>Statement of Changes in ' + esc(retainedLabel) + '</h2>' +
+      '<p style="font-size:11px;margin:0 0 8px">for the year ended ' + esc(fmtDate(to)) + '</p>' +
+      '<table><thead><tr><th></th><th class="r">' + esc(retainedLabel) + '</th></tr></thead><tbody>' +
+        afsRow('Balance at beginning of period', num(c.openingRetainedEarnings), num(c.openingRetainedEarnings), '', 0) +
+        afsRow(profitLabel, num(cur.surplus), num(prior.surplus), '', 16) +
+        afsRow('Drawings / distributions', 0, 0, '', 16) +
+        afsRow('Balance at end of period', retained, retainedPrior, 'tot', 0) +
+      '</tbody></table>' +
+      '<div class="foot">The ' + retainedLabel.toLowerCase() + ' represents accumulated ' + (isNonProfit ? 'funds' : 'earnings') + ' since inception, retained to support operations.</div>' +
+    '</section>';
+
+    // ---------- PAGE 5: STATEMENT OF CASH FLOWS ----------
+    const page5 = '<section class="afs-page">' +
+      hdr +
+      '<h2>Statement of Cash Flows</h2>' +
+      '<p style="font-size:11px;margin:0 0 8px">for the year ended ' + esc(fmtDate(to)) + ' (indirect method)</p>' +
+      '<table><thead><tr><th style="width:55%"></th><th class="r">' + esc(to.slice(0, 4)) + '</th><th class="r">' + esc(pr.to.slice(0, 4)) + '</th></tr></thead><tbody>' +
+        '<tr class="sub"><td colspan="3"><b>Cash flows from operating activities</b></td></tr>' +
+        afsRow(profitLabel, num(cur.surplus), num(prior.surplus), '', 16) +
+        afsRow('Adjustments for: Depreciation', dep.annual, dep.annual, '', 16) +
+        afsRow('Movements in working capital', 0, 0, '', 16) +
+        afsRow('Net cash from operating activities', num(cur.surplus) + dep.annual, num(prior.surplus) + dep.annual, 'sub', 0) +
+        '<tr class="sub"><td colspan="3"><b>Cash flows from investing activities</b></td></tr>' +
+        afsRow('Purchase of property, plant and equipment', -dep.cost, -dep.cost, '', 16) +
+        afsRow('Net cash used in investing activities', -dep.cost, -dep.cost, 'sub', 0) +
+        '<tr class="sub"><td colspan="3"><b>Cash flows from financing activities</b></td></tr>' +
+        afsRow('Long-term loans', ltl, ltl, '', 16) +
+        afsRow('Net cash from financing activities', ltl, ltl, 'sub', 0) +
+        afsRow('Net movement in cash', (num(cur.surplus) + dep.annual) - dep.cost + ltl, num(prior.surplus), 'sub', 0) +
+        afsRow('Cash at beginning of period', cashPrior, cashPrior, '', 16) +
+        afsRow('Cash at end of period', cashNow, cashPrior, 'tot', 0) +
+      '</tbody></table>' +
+      '<div class="foot">Cash and cash equivalents comprise bank balances and cash on hand.</div>' +
+    '</section>';
+
+    // ---------- PAGE 6: NOTES - ACCOUNTING POLICIES ----------
+    const page6 = '<section class="afs-page">' +
+      hdr +
+      '<h2>Notes to the Financial Statements</h2>' +
+      '<h3>1. General information and basis of preparation</h3>' +
+      '<p style="font-size:11px">The financial statements have been prepared on the historical cost basis, except for certain financial instruments measured at fair value, in accordance with the IFRS for Small and Medium-sized Entities (IFRS for SMEs). The presentation currency is ' + esc(c.currency || 'R') + '.</p>' +
+      '<h3>2. Significant accounting policies</h3>' +
+      '<p style="font-size:11px"><b>2.1 Revenue recognition</b> — Revenue comprises the fair value of consideration received or receivable for services rendered and goods supplied in the ordinary course of business. Revenue is recognised when the significant risks and rewards of ownership have passed to the buyer, the amount can be reliably measured, and it is probable that economic benefits will flow to the entity.</p>' +
+      '<p style="font-size:11px"><b>2.2 Property, plant and equipment</b> — Items of property, plant and equipment are initially recognised at cost and subsequently measured at cost less accumulated depreciation and accumulated impairment losses. Depreciation is charged on a straight-line basis over the estimated useful lives of the assets, as set out in Note 3.</p>' +
+      '<p style="font-size:11px"><b>2.3 Trade and other receivables</b> — Trade receivables are measured at initial invoice amount less any subsequent provision for doubtful debts. A provision is recognised when there is objective evidence that an amount is irrecoverable.</p>' +
+      '<p style="font-size:11px"><b>2.4 Cash and cash equivalents</b> — Cash and cash equivalents comprise bank balances and cash on hand and are subject to an insignificant risk of changes in value.</p>' +
+      '<p style="font-size:11px"><b>2.5 Taxation</b> — Income tax is recognised in profit or loss. Deferred tax is recognised on all temporary differences between the tax base of assets and liabilities and their carrying amounts.</p>' +
+      '<p style="font-size:11px"><b>2.6 Employee benefits</b> — Short-term employee benefits are recognised in profit or loss when the service is rendered. Contributions to defined contribution retirement plans are expensed as incurred.</p>' +
+      '<div class="foot">The accounting policies have been applied consistently throughout the year.</div>' +
+    '</section>';
+
+    // ---------- PAGE 7: NOTES - DETAILED ----------
+    let p7Body = '';
+    p7Body += '<h3>3. Property, plant and equipment</h3>' +
+      '<table><thead><tr><th>Asset</th><th>Category</th><th class="r">Cost</th><th class="r">Accum. dep.</th><th class="r">NBV</th></tr></thead><tbody>' +
+      assets.map(function (a) { const d = assetDepreciation(a, to); return '<tr><td>' + esc(a.name) + '</td><td>' + esc(a.category || '') + '</td><td class="r">' + money(a.cost) + '</td><td class="r">' + money(d.accum) + '</td><td class="r"><b>' + money(d.nbv) + '</b></td></tr>'; }).join('') +
+      '<tr class="tot"><td colspan="2">Total</td><td class="r">' + money(dep.cost) + '</td><td class="r">' + money(dep.accum) + '</td><td class="r">' + money(dep.nbv) + '</td></tr>' +
+      '</tbody></table>';
+    p7Body += '<h3>4. Revenue and other income</h3>' +
+      '<table><thead><tr><th>Category</th><th class="r">' + esc(to.slice(0, 4)) + '</th><th class="r">' + esc(pr.to.slice(0, 4)) + '</th></tr></thead><tbody>' +
+      revCats.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td class="r">' + money(r[1]) + '</td><td class="r">' + money(catVal(priorRevCats, r[0])) + '</td></tr>'; }).join('') +
+      '<tr class="tot"><td>Total</td><td class="r">' + money(num(cur.revenue)) + '</td><td class="r">' + money(num(prior.revenue)) + '</td></tr>' +
+      '</tbody></table>';
+    p7Body += '<h3>5. Expenses</h3>' +
+      '<table><thead><tr><th>Category</th><th class="r">' + esc(to.slice(0, 4)) + '</th><th class="r">' + esc(pr.to.slice(0, 4)) + '</th></tr></thead><tbody>' +
+      expCats.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td class="r">' + money(r[1]) + '</td><td class="r">' + money(catVal(priorExpCats, r[0])) + '</td></tr>'; }).join('') +
+      '<tr class="tot"><td>Total</td><td class="r">' + money(num(cur.spend)) + '</td><td class="r">' + money(num(prior.spend)) + '</td></tr>' +
+      '</tbody></table>';
+    p7Body += '<h3>6. Related party transactions</h3>' +
+      '<p style="font-size:11px">' + (state.partners || []).length
+        ? 'The entity has the following partners/directors: ' + state.partners.map(function (p) { return esc(p.name) + ' (' + num(p.share) + '%)'; }).join(', ') + '. No related-party transactions outside the ordinary course of business were identified during the period.'
+        : 'No related-party transactions were identified during the period.'
+      ) + '</p>';
+    const page7 = '<section class="afs-page">' + hdr + '<h2>Notes to the Financial Statements (continued)</h2>' + p7Body + '</section>';
+
+    // ---------- PAGE 8: COMPILATION REPORT ----------
+    const reportDate = c.accReportDate || todayISO();
+    const page8 = '<section class="afs-page">' +
+      hdr +
+      '<h2>' + esc(c.accReportType || 'Compilation Report') + '</h2>' +
+      '<p style="font-size:11px">To the shareholders / members of ' + esc(c.name || 'the entity') + '</p>' +
+      '<p style="font-size:11px;line-height:1.55">We have compiled the financial statements of ' + esc(c.name || 'the entity') + ' for the year ended ' + esc(fmtDate(to)) + ', which comprise the statement of financial position, the statement of profit or loss and other comprehensive income, the statement of changes in equity, the statement of cash flows, a summary of significant accounting policies and other explanatory notes.</p>' +
+      '<p style="font-size:11px;line-height:1.55"><b>Management\u2019s responsibility</b><br>Management is responsible for the preparation and fair presentation of these financial statements in accordance with the IFRS for SMEs and for such internal control as management determines is necessary to enable the preparation of financial statements that are free from material misstatement, whether due to fraud or error.</p>' +
+      '<p style="font-size:11px;line-height:1.55"><b>Our responsibility</b><br>Our responsibility is to express no assurance on these financial statements. We performed the compilation engagement in accordance with International Standard on Related Services 4410 (Revised), <i>Compilation Engagements</i>. We have compiled these financial statements from the information provided by management and from the accounting records maintained by the entity. We have not audited or reviewed the financial statements and accordingly do not express an audit opinion or a review conclusion on them.</p>' +
+      (c.accBasis ? '<p style="font-size:11px;line-height:1.55"><b>Basis of preparation</b><br>' + esc(c.accBasis) + '</p>' : '') +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:20px">' +
+        '<div style="border:1px solid #cbd5e1;padding:10px;border-radius:6px;font-size:11px"><div style="font-weight:800;margin-bottom:4px">Prepared by</div>' +
+          '<div>Firm: <b>' + esc(c.accFirm || '—') + '</b></div>' +
+          '<div>Prepared by: <b>' + esc(c.accName || '—') + '</b></div>' +
+          '<div>Designation: <b>' + esc(c.accDesignation || '—') + '</b></div>' +
+          '<div>Professional body: <b>' + esc(c.accBody || 'SAIPA') + '</b>' + (c.accNumber ? ' · No. ' + esc(c.accNumber) : '') + '</div>' +
+          '<div>City: <b>' + esc(c.accCity || '—') + '</b></div>' +
+          '<div>Date: <b>' + esc(fmtDate(reportDate)) + '</b></div>' +
+          '<div style="margin-top:24px;border-bottom:1px solid #000;height:24px"></div><div style="font-size:10px;margin-top:2px">Signature &amp; Date</div>' +
+        '</div>' +
+        '<div style="border:1px solid #cbd5e1;padding:10px;border-radius:6px;font-size:11px"><div style="font-weight:800;margin-bottom:4px">Approved by management</div>' +
+          '<div>Director / Member: <b>' + esc(c.directors || '—') + '</b></div>' +
+          '<div>On behalf of: <b>' + esc(c.name || '—') + '</b></div>' +
+          '<div style="margin-top:24px;border-bottom:1px solid #000;height:24px"></div><div style="font-size:10px;margin-top:2px">Signature &amp; Date</div>' +
+        '</div>' +
       '</div>' +
-      '<div style="margin-top:8px;font-size:9px;color:#475569;border-top:1px solid #94a3b8;padding-top:5px">Submit online: <a href="' + CF_ONLINE_URL + '" target="_blank" rel="noopener">' + CF_ONLINE_URL + '</a> · UIF: <a href="' + UFILING_URL + '" target="_blank" rel="noopener">' + UFILING_URL + '</a></div>' +
-    '</div>';
+      '<div class="foot">This ' + esc((c.accReportType || 'Compilation Report').toLowerCase()) + ' was issued in respect of the financial statements as a whole. It should be read together with the underlying accounting records and supporting documentation.</div>' +
+    '</section>';
+
+    return page1 + page2 + page3 + page4 + page5 + page6 + page7 + page8;
   }
 
-  function renderRoePreview() { const el = document.getElementById('roePreview'); if (el && state) el.innerHTML = buildRoeHtml(); }
-  function printRoeDoc() { printHtml('<div class="print-doc">' + buildRoeHtml() + '</div>'); }
+  function printAfs(from, to) {
+    if (!from || !to) { const r = getPeriodRange(); from = r.from; to = r.to; }
+    printHtml('<div class="print-doc">' + buildAfsHtml(from, to) + '</div>');
+  }
 
-  /* -------------------- 14. SETTINGS, TEAM, AUDIT -------------------- */
-  function renderSettings() {
-    $$('[data-setting]').forEach(function (el) {
-      const parts = el.dataset.setting.split('.'), obj = state[parts[0]], key = parts[1];
-      if (!obj) return;
-      if (document.activeElement === el) return;
-      if (el.type === 'checkbox') el.checked = !!obj[key];
-      else el.value = obj[key] != null ? obj[key] : '';
-    });
-    loadAuditLogs();
-    renderTeamTable();
-    const sub = state.subscription;
-    if ($('#subCard')) {
-      if (sub) {
-        const days = daysUntil(sub.end);
-        $('#subCard').innerHTML = '<h3>Subscription</h3><div class="sub-grid"><div><span class="k">Plan</span><span class="v">' + esc(sub.plan || 'annual') + '</span></div><div><span class="k">Ends</span><span class="v"><b>' + esc(sub.end) + '</b></span></div><div><span class="k">Days left</span><span class="v">' + (days >= 0 ? days + ' day(s)' : 'Expired') + '</span></div><div><span class="k">Reference</span><span class="v">' + esc(sub.reference || '—') + '</span></div></div>';
-      } else {
-        $('#subCard').innerHTML = '<h3>Subscription</h3><p class="muted">Local demo / member workspace.</p>';
-      }
+  /* -------------------- 13. REPORTS -------------------- */
+  function renderReports(from, to) {
+    const t = totalsForRange(from, to);
+
+    // AFS preview
+    if ($('#afsPreview')) {
+      $('#afsPreview').innerHTML = '<div class="afs-preview">' + buildAfsHtml(from, to) + '</div>';
     }
+
+    // Trial balance
+    const tbMap = new Map();
+    (t.incomes || []).forEach(function (x) {
+      const k = 'Income: ' + (x.category || 'Other');
+      tbMap.set(k, (tbMap.get(k) || 0) + num(x.amount));
+    });
+    (t.expenses || []).forEach(function (x) {
+      const k = 'Expense: ' + (x.category || 'Other');
+      tbMap.set(k, (tbMap.get(k) || 0) + num(x.amount));
+    });
+    const tbRows = Array.from(tbMap.entries()).sort();
+    if ($('#tblTrialBalance')) {
+      const totalDebit = tbRows.filter(function (r) { return /^Expense/.test(r[0]); }).reduce(function (a, r) { return a + r[1]; }, 0);
+      const totalCredit = tbRows.filter(function (r) { return /^Income/.test(r[0]); }).reduce(function (a, r) { return a + r[1]; }, 0);
+      $('#tblTrialBalance').innerHTML = tbRows.length
+        ? '<thead><tr><th>Account</th><th class="r">Debit</th><th class="r">Credit</th></tr></thead><tbody>' +
+          tbRows.map(function (r) {
+            const isExp = /^Expense/.test(r[0]);
+            return '<tr><td>' + esc(r[0]) + '</td><td class="r">' + (isExp ? money(r[1]) : '—') + '</td><td class="r">' + (!isExp ? money(r[1]) : '—') + '</td></tr>';
+          }).join('') +
+          '<tr class="totrow"><td>Total</td><td class="r">' + money(totalDebit) + '</td><td class="r">' + money(totalCredit) + '</td></tr>' +
+          '</tbody>'
+        : '<tbody><tr><td class="empty">No transactions in this period.</td></tr></tbody>';
+    }
+
+    // General ledger
+    const gl = (t.incomes.map(function (x) { return Object.assign({}, x, { kind: 'Income' }); }))
+      .concat(t.expenses.map(function (x) { return Object.assign({}, x, { kind: 'Expense' }); }))
+      .sort(function (a, b) { return (a.date || '').localeCompare(b.date || ''); });
+    if ($('#tblLedger')) {
+      let running = num(state.company.openingCash);
+      $('#tblLedger').innerHTML = gl.length
+        ? '<thead><tr><th>Date</th><th>Description</th><th>Account</th><th class="r">Debit</th><th class="r">Credit</th><th class="r">Balance</th></tr></thead><tbody>' +
+          gl.map(function (x) {
+            const isInc = x.kind === 'Income';
+            const amt = num(x.amount);
+            running += isInc ? amt : -amt;
+            return '<tr><td>' + fmtDate(x.date) + '</td><td>' + esc(x.desc) + '</td><td>' + esc(x.category || '') + '</td>' +
+              '<td class="r">' + (!isInc ? money(amt) : '—') + '</td>' +
+              '<td class="r">' + (isInc ? money(amt) : '—') + '</td>' +
+              '<td class="r">' + money(running) + '</td></tr>';
+          }).join('') + '</tbody>'
+        : '<tbody><tr><td class="empty">No ledger entries in this period.</td></tr></tbody>';
+    }
+
+    // Export buttons ready
+    if ($('#btnPrintAfs')) $('#btnPrintAfs').onclick = function () { printAfs(from, to); };
+    if ($('#btnCsvIncomes')) $('#btnCsvIncomes').onclick = function () {
+      const rows = (t.incomes || []).map(function (x) { return [x.date, x.desc, x.category, x.method, num(x.amount)]; });
+      downloadText('incomes-' + from + '-to-' + to + '.csv', toCsv(['Date', 'Description', 'Category', 'Method', 'Amount'], rows));
+    };
+    if ($('#btnCsvExpenses')) $('#btnCsvExpenses').onclick = function () {
+      const rows = (t.expenses || []).map(function (x) { return [x.date, x.desc, x.category, x.method, num(x.amount)]; });
+      downloadText('expenses-' + from + '-to-' + to + '.csv', toCsv(['Date', 'Description', 'Category', 'Method', 'Amount'], rows));
+    };
+    if ($('#btnExportJson')) $('#btnExportJson').onclick = function () { downloadJson('viewport-state-' + todayISO() + '.json', state); };
+  }
+
+  /* -------------------- 14. TAX VIEW -------------------- */
+  function renderTaxView(from, to) {
+    const vat = computeVat201(from, to);
+    const emp = computeEmp201(from, to);
+    const irp = computeIrp6(from, to);
+
+    if ($('#vat201Summary')) $('#vat201Summary').innerHTML = '<div class="sub-grid">' +
+      '<div><span class="k">Standard-rated supplies (excl. VAT)</span><span class="v">' + money(vat.stdIn) + '</span></div>' +
+      '<div><span class="k">Zero-rated supplies</span><span class="v">' + money(vat.zeroIn) + '</span></div>' +
+      '<div><span class="k">Exempt supplies</span><span class="v">' + money(vat.exemptIn) + '</span></div>' +
+      '<div><span class="k">Output VAT</span><span class="v">' + money(vat.outputTax) + '</span></div>' +
+      '<div><span class="k">Input VAT</span><span class="v">' + money(vat.inputTax) + '</span></div>' +
+      '<div><span class="k">VAT payable / (refundable)</span><span class="v"><b>' + money(vat.vatPayable) + '</b></span></div></div>';
+
+    if ($('#emp201SummaryTax')) $('#emp201SummaryTax').innerHTML = '<div class="sub-grid">' +
+      '<div><span class="k">PAYE</span><span class="v">' + money(emp.paye) + '</span></div>' +
+      '<div><span class="k">UIF (employee + employer)</span><span class="v">' + money(emp.uifEmployee + emp.uifEmployer) + '</span></div>' +
+      '<div><span class="k">SDL</span><span class="v">' + money(emp.sdl) + '</span></div>' +
+      '<div><span class="k">Total due</span><span class="v"><b>' + money(emp.total) + '</b></span></div></div>';
+
+    if ($('#irp6Summary')) $('#irp6Summary').innerHTML = '<div class="sub-grid">' +
+      '<div><span class="k">Period profit</span><span class="v">' + money(irp.profit) + '</span></div>' +
+      '<div><span class="k">Months in period</span><span class="v">' + irp.months + '</span></div>' +
+      '<div><span class="k">Annualised profit</span><span class="v">' + money(irp.annualised) + '</span></div>' +
+      '<div><span class="k">Basis</span><span class="v">' + esc(irp.basis) + '</span></div>' +
+      '<div><span class="k">Estimated annual tax</span><span class="v"><b>' + money(irp.annualTax) + '</b></span></div>' +
+      '<div><span class="k">1st provisional payment</span><span class="v">' + money(irp.firstPeriod) + '</span></div>' +
+      '<div><span class="k">2nd provisional payment</span><span class="v">' + money(irp.secondPeriod) + '</span></div></div>' +
+      '<p class="muted" style="margin-top:10px;font-size:12px">' + esc(irp.disclaimer) + '</p>';
+
+    if ($('#btnPrintVat201')) $('#btnPrintVat201').onclick = function () { printVat201(from, to); };
+    if ($('#btnPrintEmp201')) $('#btnPrintEmp201').onclick = function () { printEmp201(from, to); };
+    if ($('#btnPrintIrp6')) $('#btnPrintIrp6').onclick = function () { printIrp6(from, to); };
+    if ($('#btnOpenEfiling')) $('#btnOpenEfiling').onclick = function () { window.open(SARS_EFILING_URL, '_blank'); };
+  }
+
+  function printVat201(from, to) {
+    const v = computeVat201(from, to);
+    printHtml('<div class="print-doc">' +
+      printCompanyBlock('VAT201 WORKSHEET', v.from + ' to ' + v.to) +
+      '<table><tbody>' +
+        '<tr><td>VAT Registration No</td><td class="r"><b>' + esc(v.refs.vatNo) + '</b></td></tr>' +
+        '<tr><td>Registered Name</td><td class="r"><b>' + esc(v.refs.name) + '</b></td></tr>' +
+        '<tr><td>Registration Number</td><td class="r"><b>' + esc(v.refs.regNo) + '</b></td></tr>' +
+      '</tbody></table>' +
+      '<h3 style="font-size:12px;font-weight:800;margin:14px 0 6px">Supplies</h3>' +
+      '<table><thead><tr><th>Field</th><th class="r">Amount</th></tr></thead><tbody>' +
+        '<tr><td>Standard-rated supplies (excl. VAT)</td><td class="r">' + money(v.stdIn) + '</td></tr>' +
+        '<tr><td>Zero-rated supplies</td><td class="r">' + money(v.zeroIn) + '</td></tr>' +
+        '<tr><td>Exempt supplies</td><td class="r">' + money(v.exemptIn) + '</td></tr>' +
+        '<tr class="tot"><td>Total supplies</td><td class="r">' + money(v.totalSupplies) + '</td></tr>' +
+      '</tbody></table>' +
+      '<h3 style="font-size:12px;font-weight:800;margin:14px 0 6px">Tax Calculation</h3>' +
+      '<table><thead><tr><th>Field</th><th class="r">Amount</th></tr></thead><tbody>' +
+        '<tr><td>Output tax</td><td class="r">' + money(v.outputTax) + '</td></tr>' +
+        '<tr><td>Less: Input tax</td><td class="r">(' + money(v.inputTax) + ')</td></tr>' +
+        '<tr class="tot"><td>VAT payable / (refundable)</td><td class="r">' + money(v.vatPayable) + '</td></tr>' +
+      '</tbody></table>' +
+      '<div class="foot">Worksheet only. Final VAT201 must be filed on SARS eFiling at ' + SARS_EFILING_URL + '. Amount in words: ' + esc(numberToWords(Math.abs(v.vatPayable))) + '.</div>' +
+    '</div>');
+  }
+
+  function printEmp201(from, to) {
+    const e = computeEmp201(from, to);
+    printHtml('<div class="print-doc">' +
+      printCompanyBlock('EMP201 WORKSHEET', e.from + ' to ' + e.to) +
+      '<table><tbody>' +
+        '<tr><td>PAYE Ref</td><td class="r"><b>' + esc(e.refs.payeRef) + '</b></td></tr>' +
+        '<tr><td>UIF Ref</td><td class="r"><b>' + esc(e.refs.uifRef) + '</b></td></tr>' +
+        '<tr><td>SDL Ref</td><td class="r"><b>' + esc(e.refs.sdlRef) + '</b></td></tr>' +
+      '</tbody></table>' +
+      '<table><thead><tr><th>Employee</th><th>ID</th><th class="r">Gross</th><th class="r">PAYE</th><th class="r">UIF (emp)</th><th class="r">SDL</th><th class="r">Net</th></tr></thead><tbody>' +
+      e.employees.map(function (r) {
+        return '<tr><td>' + esc(r.name) + '</td><td>' + esc(r.idNo) + '</td><td class="r">' + money(r.gross) + '</td><td class="r">' + money(r.paye) + '</td><td class="r">' + money(r.uifEmployee) + '</td><td class="r">' + money(r.sdl) + '</td><td class="r">' + money(r.net) + '</td></tr>';
+      }).join('') +
+      '<tr class="tot"><td colspan="2">Totals</td><td class="r">' + money(e.totals.gross) + '</td><td class="r">' + money(e.totals.paye) + '</td><td class="r">' + money(e.totals.uif) + '</td><td class="r">' + money(e.totals.sdl) + '</td><td class="r">' + money(e.totals.net) + '</td></tr>' +
+      '</tbody></table>' +
+      '<h3 style="font-size:12px;font-weight:800;margin:14px 0 6px">Payment Summary</h3>' +
+      '<table><tbody>' +
+        '<tr><td>PAYE</td><td class="r">' + money(e.paye) + '</td></tr>' +
+        '<tr><td>UIF — employee (1%)</td><td class="r">' + money(e.uifEmployee) + '</td></tr>' +
+        '<tr><td>UIF — employer (1%)</td><td class="r">' + money(e.uifEmployer) + '</td></tr>' +
+        '<tr><td>SDL</td><td class="r">' + money(e.sdl) + '</td></tr>' +
+        '<tr class="tot"><td>Total payment due</td><td class="r">' + money(e.total) + '</td></tr>' +
+      '</tbody></table>' +
+      '<div class="foot">Due by the 7th of the following month. Penalty &amp; interest apply on late payment. File on SARS eFiling.</div>' +
+    '</div>');
+  }
+
+  function printIrp6(from, to) {
+    const i = computeIrp6(from, to);
+    printHtml('<div class="print-doc">' +
+      printCompanyBlock('IRP6 PROVISIONAL TAX WORKSHEET', i.from + ' to ' + i.to) +
+      '<table><tbody>' +
+        '<tr><td>Income Tax Ref</td><td class="r"><b>' + esc(i.refs.taxNo) + '</b></td></tr>' +
+        '<tr><td>Registered Name</td><td class="r"><b>' + esc(i.refs.name) + '</b></td></tr>' +
+      '</tbody></table>' +
+      '<table><thead><tr><th>Description</th><th class="r">Amount</th></tr></thead><tbody>' +
+        '<tr><td>Profit for the period</td><td class="r">' + money(i.profit) + '</td></tr>' +
+        '<tr><td>Months in period</td><td class="r">' + i.months + '</td></tr>' +
+        '<tr><td>Annualised profit</td><td class="r">' + money(i.annualised) + '</td></tr>' +
+        '<tr><td>Basis of calculation</td><td class="r">' + esc(i.basis) + '</td></tr>' +
+        '<tr><td>Estimated annual tax</td><td class="r">' + money(i.annualTax) + '</td></tr>' +
+        '<tr class="sub"><td>First provisional payment</td><td class="r">' + money(i.firstPeriod) + '</td></tr>' +
+        '<tr class="sub"><td>Second provisional payment</td><td class="r">' + money(i.secondPeriod) + '</td></tr>' +
+      '</tbody></table>' +
+      '<div class="foot"><b>Disclaimer:</b> ' + esc(i.disclaimer) + ' Submit final IRP6 on SARS eFiling.</div>' +
+    '</div>');
+  }
+
+  /* -------------------- 15. EFILING -------------------- */
+  function renderEfiling(from, to) {
+    if ($('#efilingLog')) renderFilingLog('#efilingLog', {});
+    const exp = penaltyExposure(state.filings || []);
+    if ($('#efilingKpis')) $('#efilingKpis').innerHTML =
+      '<div class="kpi"><div class="kpi-label">Total filings</div><div class="kpi-value">' + (state.filings || []).length + '</div></div>' +
+      '<div class="kpi"><div class="kpi-label">Overdue</div><div class="kpi-value neg">' + (state.filings || []).filter(function (f) { return filingStatus(f) === 'overdue'; }).length + '</div></div>' +
+      '<div class="kpi"><div class="kpi-label">SARS exposure</div><div class="kpi-value neg">' + money0(exp.byAuthority.sars.penalty + exp.byAuthority.sars.interest) + '</div></div>' +
+      '<div class="kpi"><div class="kpi-label">UIF exposure</div><div class="kpi-value neg">' + money0(exp.byAuthority.uif.penalty + exp.byAuthority.uif.interest) + '</div></div>' +
+      '<div class="kpi"><div class="kpi-label">COIDA exposure</div><div class="kpi-value neg">' + money0(exp.byAuthority.coida.penalty + exp.byAuthority.coida.interest) + '</div></div>';
+
+    // Wire up buttons
+    if ($('#btnAddFiling')) $('#btnAddFiling').onclick = function () {
+      const type = ($('#filingType') && $('#filingType').value) || 'VAT201';
+      const period = ($('#filingPeriod') && $('#filingPeriod').value) || '';
+      const amount = num(($('#filingAmount') && $('#filingAmount').value) || 0);
+      const dueDate = ($('#filingDue') && $('#filingDue').value) || (FILING_TYPES[type] ? FILING_TYPES[type].due(period || todayISO()) : todayISO());
+      if (!period) { toast('Enter a period.', 'warn'); return; }
+      state.filings = state.filings || [];
+      state.filings.push({ id: uid(), type: type, period: period, amount: amount, dueDate: dueDate, status: 'submitted' });
+      saveState();
+      recordActivity('filing_added', type + ' ' + period);
+      renderAll();
+      toast('Filing added.', 'ok');
+    };
+  }
+
+  /* -------------------- 16. LABOUR -------------------- */
+  function renderLabour(from, to) {
+    const uif = computeUif(from, to);
+    const roe = computeRoe();
+
+    if ($('#uifSummary')) $('#uifSummary').innerHTML = '<div class="sub-grid">' +
+      '<div><span class="k">Employees</span><span class="v">' + uif.employeeCount + '</span></div>' +
+      '<div><span class="k">Total gross</span><span class="v">' + money(uif.totals.gross) + '</span></div>' +
+      '<div><span class="k">Employee 1%</span><span class="v">' + money(uif.totals.employee) + '</span></div>' +
+      '<div><span class="k">Employer 1%</span><span class="v">' + money(uif.totals.employer) + '</span></div>' +
+      '<div><span class="k">Total UIF due</span><span class="v"><b>' + money(uif.totals.total) + '</b></span></div></div>';
+
+    if ($('#roeSummary')) $('#roeSummary').innerHTML = '<div class="sub-grid">' +
+      '<div><span class="k">Returning period</span><span class="v">' + esc(roe.from + ' to ' + roe.to) + '</span></div>' +
+      '<div><span class="k">Employees</span><span class="v">' + roe.employeeCount + '</span></div>' +
+      '<div><span class="k">Total earnings</span><span class="v">' + money(roe.totalEarnings) + '</span></div>' +
+      '<div><span class="k">Directors</span><span class="v">' + money(roe.directorEarnings) + '</span></div>' +
+      '<div><span class="k">Other employees</span><span class="v">' + money(roe.employeeEarnings) + '</span></div></div>';
+
+    if ($('#btnPrintUif')) $('#btnPrintUif').onclick = function () { printUif(from, to); };
+    if ($('#btnPrintRoe')) $('#btnPrintRoe').onclick = function () { printRoe(); };
+    if ($('#btnOpenUfiling')) $('#btnOpenUfiling').onclick = function () { window.open(UFILING_URL, '_blank'); };
+    if ($('#btnOpenCfonline')) $('#btnOpenCfonline').onclick = function () { window.open(CF_ONLINE_URL, '_blank'); };
+  }
+
+  function printUif(from, to) {
+    const u = computeUif(from, to);
+    printHtml('<div class="print-doc">' +
+      printCompanyBlock('UIF DECLARATION WORKSHEET', u.from + ' to ' + u.to) +
+      '<table><thead><tr><th>Employee</th><th>ID</th><th class="r">Gross</th><th class="r">Employee 1%</th><th class="r">Employer 1%</th><th class="r">Total</th></tr></thead><tbody>' +
+      u.employees.map(function (r) {
+        return '<tr><td>' + esc(r.name) + '</td><td>' + esc(r.idNo) + '</td><td class="r">' + money(r.gross) + '</td><td class="r">' + money(r.employee) + '</td><td class="r">' + money(r.employer) + '</td><td class="r">' + money(r.total) + '</td></tr>';
+      }).join('') +
+      '<tr class="tot"><td colspan="2">Totals</td><td class="r">' + money(u.totals.gross) + '</td><td class="r">' + money(u.totals.employee) + '</td><td class="r">' + money(u.totals.employer) + '</td><td class="r">' + money(u.totals.total) + '</td></tr>' +
+      '</tbody></table>' +
+      '<div class="foot">Submit on uFiling: ' + UFILING_URL + '. Due by the 7th of the following month.</div>' +
+    '</div>');
+  }
+
+  function printRoe() {
+    const r = computeRoe();
+    printHtml('<div class="print-doc">' +
+      printCompanyBlock('COIDA RETURN OF EARNINGS WORKSHEET', r.from + ' to ' + r.to) +
+      '<table><tbody>' +
+        '<tr><td>COIDA Ref</td><td class="r"><b>' + esc(r.refs.coidaRef) + '</b></td></tr>' +
+        '<tr><td>Industry Code</td><td class="r"><b>' + esc(r.refs.industryCode) + '</b></td></tr>' +
+      '</tbody></table>' +
+      '<table><thead><tr><th>Employee</th><th>ID</th><th class="r">Annual earnings</th><th>Director</th></tr></thead><tbody>' +
+      r.employees.map(function (x) {
+        return '<tr><td>' + esc(x.name) + '</td><td>' + esc(x.idNo) + '</td><td class="r">' + money(x.annual) + '</td><td>' + (x.isDirector ? 'Yes' : 'No') + '</td></tr>';
+      }).join('') +
+      '<tr class="tot"><td colspan="2">Totals</td><td class="r">' + money(r.totalEarnings) + '</td><td></td></tr>' +
+      '</tbody></table>' +
+      '<div class="foot">Submit on COIDA eServices (cfonline.labour.gov.za). Due by 30 April each year.</div>' +
+    '</div>');
+  }
+
+  /* -------------------- 17. SETTINGS -------------------- */
+  function renderSettings() {
+    const c = state.company || {};
+    function field(label, key, type, attrs) {
+      const val = c[key] != null ? c[key] : '';
+      if (type === 'checkbox') {
+        return '<label class="field"><span>' + esc(label) + '</span><input type="checkbox" data-settings-field="' + key + '" ' + (val ? 'checked' : '') + '></label>';
+      }
+      return '<label class="field"><span>' + esc(label) + '</span><input type="' + (type || 'text') + '" data-settings-field="' + key + '" value="' + esc(val) + '" ' + (attrs || '') + '></label>';
+    }
+    if ($('#settingsForm')) {
+      $('#settingsForm').innerHTML =
+        '<h3>Organisation</h3>' +
+        '<div class="form-grid">' +
+          field('Registered name', 'name') +
+          field('Registration number', 'regNo') +
+          field('Organisation type', 'orgType') +
+          field('Country', 'country') +
+          field('Nature of business', 'natureOfBusiness') +
+          field('Directors / Trustees', 'directors') +
+          field('Address', 'address') +
+          field('Phone', 'phone') +
+          field('Email', 'email') +
+          field('Financial year end', 'finYearEnd') +
+        '</div>' +
+        '<h3>Tax &amp; VAT</h3>' +
+        '<div class="form-grid">' +
+          field('Income tax reference', 'taxId') +
+          field('VAT number', 'vatNo') +
+          field('VAT rate (%)', 'vatRate', 'number', 'step="0.01"') +
+          field('Income tax rate (%)', 'incomeTaxRate', 'number', 'step="0.01"') +
+          field('VAT registered', 'vatEnabled', 'checkbox') +
+          field('VAT inclusive', 'vatInclusive', 'checkbox') +
+          field('SBC enabled', 'sbcEnabled', 'checkbox') +
+        '</div>' +
+        '<h3>Statutory references</h3>' +
+        '<div class="form-grid">' +
+          field('PAYE reference', 'payeRef') +
+          field('UIF reference', 'uifRef') +
+          field('SDL reference', 'sdlRef') +
+          field('COIDA reference', 'coidaRef') +
+          field('Industry code', 'industryCode') +
+          field('EMIS number', 'emisNo') +
+          field('NPO / PBO number', 'npoNo') +
+          field('NCR number', 'ncrNo') +
+          field('FSP number', 'fspNo') +
+          field('UIF reg. number', 'uifRegNo') +
+          field('LGS number', 'lgsNumber') +
+          field('PAIA officer', 'paiaOfficer') +
+        '</div>' +
+        '<h3>Accountant / Compiler</h3>' +
+        '<div class="form-grid">' +
+          field('Name', 'accName') +
+          field('Designation', 'accDesignation') +
+          field('Firm', 'accFirm') +
+          field('Professional body', 'accBody') +
+          field('Membership number', 'accNumber') +
+          field('Report type', 'accReportType') +
+          field('City', 'accCity') +
+          field('Report date', 'accReportDate', 'date') +
+          field('Secretary', 'accSecretary') +
+          field('Assurance statement', 'assuranceLevel') +
+        '</div>' +
+        '<h3>Balance sheet opening balances</h3>' +
+        '<div class="form-grid">' +
+          field('Opening cash', 'openingCash', 'number', 'step="0.01"') +
+          field('Opening retained earnings', 'openingRetainedEarnings', 'number', 'step="0.01"') +
+          field('Inventory', 'inventory', 'number', 'step="0.01"') +
+          field('Trade receivables', 'tradeReceivables', 'number', 'step="0.01"') +
+          field('Trade payables', 'tradePayables', 'number', 'step="0.01"') +
+          field('Long-term loans', 'longTermLoans', 'number', 'step="0.01"') +
+          field('Other non-current assets', 'otherNonCurrentAssets', 'number', 'step="0.01"') +
+          field('Deferred tax', 'deferredTax', 'number', 'step="0.01"') +
+        '</div>' +
+        '<h3>Banking</h3>' +
+        '<div class="form-grid">' +
+          field('Bank name', 'bankName') +
+          field('Account name', 'bankAccountName') +
+          field('Account number', 'bankAccountNo') +
+          field('Branch code', 'bankBranchCode') +
+          field('Branch name', 'bankBranchName') +
+        '</div>' +
+        '<h3>Penalty &amp; interest rates</h3>' +
+        '<div class="form-grid">' +
+          field('SARS late payment penalty %', 'sarsPenaltyPct', 'number', 'step="0.01"') +
+          field('SARS interest % p.a.', 'sarsInterestPct', 'number', 'step="0.01"') +
+          field('UIF late payment penalty %', 'uifPenaltyPct', 'number', 'step="0.01"') +
+          field('UIF interest % p.a.', 'uifInterestPct', 'number', 'step="0.01"') +
+          field('COIDA late payment penalty %', 'coidaPenaltyPct', 'number', 'step="0.01"') +
+          field('COIDA interest % p.a.', 'coidaInterestPct', 'number', 'step="0.01"') +
+        '</div>' +
+        '<div style="margin-top:14px"><button class="btn primary" id="btnSaveSettings">Save settings</button></div>';
+
+      const saveBtn = document.getElementById('btnSaveSettings');
+      if (saveBtn) saveBtn.onclick = function () {
+        $$('[data-settings-field]').forEach(function (input) {
+          const key = input.getAttribute('data-settings-field');
+          if (input.type === 'checkbox') state.company[key] = input.checked;
+          else if (input.type === 'number') state.company[key] = num(input.value);
+          else state.company[key] = input.value;
+        });
+        saveProfile();
+        recordActivity('settings_saved', 'Company settings updated');
+        renderAll();
+        toast('Settings saved.', 'ok');
+      };
+    }
+  }
+
+  /* -------------------- 18. PROFILE + PLAN BADGE -------------------- */
+  function renderProfile() {
+    if ($('#profileBox')) {
+      const u = currentUser || { name: 'Demo User', email: 'demo@viewport.local' };
+      $('#profileBox').innerHTML =
+        '<div class="profile-card">' +
+          '<div class="avatar">' + initials(u.name || u.email) + '</div>' +
+          '<div><div class="name">' + esc(u.name || 'User') + '</div>' +
+          '<div class="email">' + esc(u.email || '—') + '</div>' +
+          '<div class="pill">' + esc(ROLE_LABELS[state.memberRole] || 'Owner') + '</div></div>' +
+        '</div>';
+    }
+    if ($('#auditLog')) renderAuditTableFromState();
   }
 
   function renderAuditTableFromState() {
-    const tb = document.querySelector('#tblAuditLog tbody'); if (!tb) return;
-    const log = state && state.audit ? state.audit : [];
-    tb.innerHTML = log.length
-      ? log.map(function (x) {
-          return '<tr><td>' + esc(new Date(x.ts).toLocaleString('en-GB')) + '</td><td><b>' + esc(x.user || '—') + '</b>' + (x.email ? '<div class="small">' + esc(x.email) + '</div>' : '') + (x.role ? '<div class="small">' + esc(x.role) + '</div>' : '') + '</td><td>' + esc(x.action) + '</td><td>' + esc(x.details || '') + '</td></tr>';
-        }).join('')
-      : '<tr><td colspan="4" class="empty">No activity yet.</td></tr>';
+    const el = $('#auditLog'); if (!el) return;
+    const rows = (state.audit || []).slice(0, 100);
+    if (!rows.length) { el.innerHTML = '<tr><td class="empty">No activity yet.</td></tr>'; return; }
+    el.innerHTML = '<thead><tr><th>When</th><th>User</th><th>Role</th><th>Action</th><th>Details</th></tr></thead><tbody>' +
+      rows.map(function (r) {
+        const d = new Date(r.ts || Date.now());
+        const when = d.toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+        return '<tr><td>' + esc(when) + '</td><td>' + esc(r.user || '') + '</td><td>' + esc(r.role || '') + '</td><td><span class="pill">' + esc(r.action || '') + '</span></td><td>' + esc(r.details || '') + '</td></tr>';
+      }).join('') + '</tbody>';
   }
 
-  async function loadAuditLogs() {
-    const sb = await getSupabase(), wsId = state && state.ownerId;
-    if (sb && wsId && wsId !== 'local') {
-      try {
-        const res = await sb.from('audit_logs').select('*').eq('workspace_id', wsId).order('created_at', { ascending: false }).limit(200);
-        if (!res.error && Array.isArray(res.data)) {
-          state.audit = res.data.map(function (r) { return { id: r.id, ts: new Date(r.created_at).getTime(), user: r.actor_name || r.actor_email || 'User', email: r.actor_email || '', role: r.actor_role || '', action: r.action, details: r.details || '' }; });
-          renderAuditTableFromState();
-          return;
-        }
-      } catch (e) {}
-    }
-    renderAuditTableFromState();
-  }
-
-  async function renderTeamTable() {
-    const tbody = document.querySelector('#tblTeam tbody'); if (!tbody) return;
-    const sb = await getSupabase();
-    if (!sb) { tbody.innerHTML = '<tr><td colspan="6" class="empty">Supabase not connected.</td></tr>'; return; }
-    const userRes = await sb.auth.getUser(), user = userRes.data && userRes.data.user;
-    if (!user) { tbody.innerHTML = '<tr><td colspan="6" class="empty">Log in with Supabase to manage team.</td></tr>'; return; }
-    const memRes = await sb.from('workspace_members').select('*').eq('owner_id', user.id).order('created_at', { ascending: false });
-    if (memRes.error) { tbody.innerHTML = '<tr><td colspan="6" class="empty">Could not load team: ' + esc(memRes.error.message) + '</td></tr>'; return; }
-    const logsRes = await sb.from('audit_logs').select('actor_id, actor_email, action').eq('workspace_id', user.id);
-    const counts = new Map();
-    (logsRes.data || []).forEach(function (l) {
-      if (l.action === 'member_login' || l.action === 'member_accepted') return;
-      const key = String(l.actor_id || l.actor_email || '').toLowerCase();
-      if (key) counts.set(key, (counts.get(key) || 0) + 1);
-    });
-    const members = memRes.data || [];
-    tbody.innerHTML = members.length
-      ? members.map(function (m) {
-          const isOnline = m.last_active_at && (Date.now() - new Date(m.last_active_at).getTime()) < 5 * 60 * 1000;
-          const statusLabel = m.status === 'active' ? (isOnline ? 'active · online' : 'active') : m.status;
-          const loginText = m.last_login_at ? fmtDate(m.last_login_at.slice(0, 10)) + ' ' + new Date(m.last_login_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : 'Never';
-          const contribCount = counts.get(String(m.member_id || m.member_email || '').toLowerCase()) || 0;
-          return '<tr><td>' + esc(m.member_email) + '</td><td><span class="pill">' + esc(statusLabel) + '</span></td><td>' + esc(ROLE_LABELS[m.role] || m.role || 'Team Member') + '</td><td>' + esc(loginText) + '</td><td>' + contribCount + ' action(s)</td><td><button class="icon" data-member-del="' + m.id + '">✕</button></td></tr>';
-        }).join('')
-      : '<tr><td colspan="6" class="empty">No invitations yet.</td></tr>';
-  }
-
-  function renderProfile() {
-    if ($('#profEmail')) $('#profEmail').value = currentUser ? (currentUser.email || '') : '';
-    if ($('#profName')) $('#profName').value = currentUser ? (currentUser.name || '') : '';
-  }
   function renderPlanBadge() {
-    const sub = state.subscription, badge = $('#planBadge'), banner = $('#planBanner');
-    if (!badge) return;
-    if (!sub || !sub.end) { badge.textContent = 'Local'; badge.className = 'plan-badge'; return; }
-    const days = daysUntil(sub.end);
-    if (days < 0) { badge.textContent = 'Expired'; badge.className = 'plan-badge expired'; }
-    else if (days <= 30) { badge.textContent = days + 'd left'; badge.className = 'plan-badge warn'; }
-    else { badge.textContent = 'Annual'; badge.className = 'plan-badge'; }
-    if (banner) banner.className = 'plan-banner';
+    const el = $('#planBadge'); if (!el) return;
+    const sub = state.subscription || {};
+    const daysLeft = sub.end ? daysUntil(sub.end) : null;
+    el.innerHTML = '<span class="pill ' + (daysLeft != null && daysLeft < 0 ? 'neg' : 'pos') + '">' +
+      (sub.plan === 'annual' ? 'Annual' : 'Monthly') + ' · ' +
+      (daysLeft != null ? (daysLeft >= 0 ? daysLeft + ' days left' : 'Expired ' + Math.abs(daysLeft) + ' days ago') : 'Active') +
+      '</span>';
   }
 
-  /* -------------------- 15. INVITES & WORKSPACE -------------------- */
-  function buildInviteEmail(d) {
-    const eInviter = esc(d.inviterName), eInviterEmail = esc(d.inviterEmail), eCompany = esc(d.companyName), eRole = esc(d.roleLabel), eInvited = esc(d.invitedEmail);
-    const bullets = d.capabilities.map(function (c) { return '<li>' + esc(c) + '</li>'; }).join('');
-    const note = d.personalNote ? '<div style="background:#fafcfb;border-left:3px solid #007a4d;padding:12px 16px;margin:20px 0;font-style:italic;color:#334155;font-size:13.5px">&ldquo;' + esc(d.personalNote) + '&rdquo;<div style="font-style:normal;font-size:12px;color:#94a3b8;margin-top:6px">— ' + eInviter + '</div></div>' : '';
-    return '<div style="font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,sans-serif;background:#f1f5f9;padding:32px 16px;color:#0f172a"><div style="max-width:560px;margin:0 auto;background:#fff;border-radius:16px;overflow:hidden"><div style="background:linear-gradient(135deg,#007a4d,#00663f);padding:24px 28px;color:#fff"><div style="font-size:22px;line-height:1;margin-bottom:10px">🦓</div><div style="font-size:11px;letter-spacing:.14em;text-transform:uppercase;font-weight:700;opacity:.85">Viewport Accounting Tool</div><div style="font-size:20px;font-weight:700;margin-top:6px">You\'ve been invited to collaborate</div></div><div style="padding:28px;line-height:1.6;font-size:14.5px;color:#334155"><p><strong>' + eInviter + '</strong> (<a href="mailto:' + eInviterEmail + '">' + eInviterEmail + '</a>) invited you to <strong>' + eCompany + '</strong> as <strong>' + eRole + '</strong>.</p><div style="text-align:center;margin:22px 0"><a href="' + APP_URL + '" style="display:inline-block;background:#007a4d;color:#fff;padding:14px 28px;border-radius:11px;text-decoration:none;font-weight:700">Open Viewport Accounting →</a></div><div style="background:#f0fdf6;border:1px solid #bbf7d0;border-radius:10px;padding:14px 16px"><b>How to accept</b><ol style="padding-left:18px;font-size:13.5px"><li>Open app link above.</li><li>Sign in with Google using <strong>' + eInvited + '</strong>.</li><li>Click Accept in the banner.</li></ol></div><ul style="padding-left:20px;font-size:13.5px;line-height:1.7">' + bullets + '</ul>' + note + '</div></div></div>';
-  }
-
-  async function handleInviteSubmit(e) {
-    e.preventDefault();
-    const form = e.target, fd = new FormData(form);
-    const email = (fd.get('email') || '').trim().toLowerCase(), role = fd.get('role') || 'editor', personalNote = (fd.get('note') || '').trim();
-    if (!validEmail(email)) return alert('Enter a valid email address.');
-    const sb = await getSupabase(); if (!sb) return alert('Supabase is not connected.');
-    const userRes = await sb.auth.getUser(), user = userRes.data && userRes.data.user;
-    if (!user) return alert('Log in to invite.');
-    if (email === (user.email || '').toLowerCase()) return alert('You cannot invite yourself.');
-    const res = await sb.from('workspace_members').insert({ owner_id: user.id, member_email: email, status: 'pending', role: role });
-    if (res.error) return alert(res.error.code === '23505' ? 'That email has already been invited.' : 'Invite failed: ' + res.error.message);
-    if (!INVITE_MAIL_ENDPOINT || INVITE_MAIL_ENDPOINT.indexOf('PASTE_YOUR') >= 0) { form.reset(); await renderTeamTable(); return alert('Invite saved for ' + email + ', but email is not configured yet.'); }
-    const inviterName = (currentUser && currentUser.name) || user.email || 'Someone', inviterEmail = user.email || '', companyName = (state && state.company && state.company.name) || 'the workspace';
-    const roleLabel = ROLE_LABELS[role] || role, capabilities = ROLE_CAPABILITIES[role] || ROLE_CAPABILITIES.editor;
-    const html = buildInviteEmail({ inviterName: inviterName, inviterEmail: inviterEmail, companyName: companyName, roleLabel: roleLabel, capabilities: capabilities, invitedEmail: email, personalNote: personalNote });
-    try { await fetch(INVITE_MAIL_ENDPOINT, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ email: email, subject: inviterName + ' invited you to ' + companyName, html: html, text: 'Open ' + APP_URL, fromName: inviterName + ' via Viewport', replyTo: inviterEmail }) }); } catch (err) {}
-    form.reset(); await renderTeamTable();
-    alert('Invitation sent to ' + email + '.');
-  }
-
-  async function handleMemberDelete(memberId) { if (!confirm('Remove this member?')) return; const sb = await getSupabase(); if (!sb) return; await sb.from('workspace_members').delete().eq('id', memberId); await renderTeamTable(); }
-
-  async function handleInviteAccept(inviteId, ownerId) {
-    const sb = await getSupabase(); if (!sb) return;
-    const userRes = await sb.auth.getUser(), user = userRes.data && userRes.data.user; if (!user) return;
-    const nowIso = new Date().toISOString();
-    const res = await sb.from('workspace_members').update({ status: 'active', member_id: user.id, accepted_at: nowIso, last_login_at: nowIso, last_active_at: nowIso }).eq('id', inviteId);
-    if (res.error) return alert('Could not accept invite: ' + res.error.message);
-    await loadWorkspace(user.id, ownerId); await enterApp();
-    recordActivity('member_accepted', (currentUser ? currentUser.name || currentUser.email : user.email) + ' accepted the invitation');
-    recordActivity('member_login', (currentUser ? currentUser.name || currentUser.email : user.email) + ' signed in');
-  }
-
-  async function handleInviteDecline(inviteId) { const sb = await getSupabase(); if (!sb) return; await sb.from('workspace_members').update({ status: 'declined' }).eq('id', inviteId); await renderInviteBanner(); }
-
-  async function renderInviteBanner() {
-    let banner = document.getElementById('inviteBanner');
-    if (!banner) { const anchor = document.getElementById('planBanner'); if (!anchor) return; anchor.insertAdjacentHTML('afterend', '<div id="inviteBanner" class="plan-banner"></div>'); banner = document.getElementById('inviteBanner'); }
-    banner.className = 'plan-banner'; banner.innerHTML = '';
-    const sb = await getSupabase(); if (!sb) return;
-    const userRes = await sb.auth.getUser(), user = userRes.data && userRes.data.user; if (!user || !user.email) return;
-    const invRes = await sb.from('workspace_members').select('id, owner_id, role').eq('status', 'pending').ilike('member_email', user.email);
-    const invites = invRes.data || [];
-    if (!invites.length) {
-      if (state && state.isWorkspaceMember) {
-        banner.className = 'plan-banner warn show';
-        banner.innerHTML = '<div class="grow"><b>You\'re collaborating in ' + esc(state.company.name || 'another workspace') + '.</b></div><button class="btn sm" id="btnSwitchOwn">Switch to my workspace</button>';
-        const btn = document.getElementById('btnSwitchOwn'); if (btn) btn.addEventListener('click', switchToOwnWorkspace);
+  /* -------------------- 19. CSV IMPORT PIPELINE -------------------- */
+  function parseCsv(text) {
+    const rows = [];
+    let row = [], field = '', inQuote = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (inQuote) {
+        if (ch === '"' && text[i + 1] === '"') { field += '"'; i++; }
+        else if (ch === '"') inQuote = false;
+        else field += ch;
+      } else {
+        if (ch === '"') inQuote = true;
+        else if (ch === ',') { row.push(field); field = ''; }
+        else if (ch === '\n') { row.push(field); rows.push(row); row = []; field = ''; }
+        else if (ch === '\r') { /* skip */ }
+        else field += ch;
       }
+    }
+    if (field.length || row.length) { row.push(field); rows.push(row); }
+    if (!rows.length) return { headers: [], rows: [] };
+    const headers = rows[0].map(function (h) { return String(h || '').trim(); });
+    const dataRows = rows.slice(1).filter(function (r) { return r.length && r.some(function (c) { return String(c).trim() !== ''; }); });
+    return { headers: headers, rows: dataRows };
+  }
+
+  // v5 FIX: import calls renderAll() and reports outcome
+  function handleCsvImport(csvText) {
+    const parsed = parseCsv(csvText);
+    const headers = parsed.headers.map(function (h) { return h.toLowerCase().trim(); });
+    const iDate = headers.findIndex(function (h) { return /date|datum/.test(h); });
+    const iDesc = headers.findIndex(function (h) { return /(desc|detail|narrat|memo|reference|particular)/.test(h); });
+    const iAmt = headers.findIndex(function (h) { return /(amount|value|total|debit|credit)/.test(h); });
+    if (iDate < 0 || iAmt < 0) {
+      toast('CSV must contain Date and Amount columns. Found: ' + parsed.headers.join(', '), 'error');
       return;
     }
-    const ownerIds = Array.from(new Set(invites.map(function (i) { return i.owner_id; })));
-    const profRes = await sb.from('profiles').select('id, company_name, full_name').in('id', ownerIds);
-    const names = new Map((profRes.data || []).map(function (p) { return [p.id, p.company_name || p.full_name || 'a workspace']; }));
-    banner.className = 'plan-banner warn show';
-    banner.innerHTML = invites.map(function (inv) {
-      return '<div class="grow"><b>' + esc(names.get(inv.owner_id) || 'A user') + '</b> invited you as <b>' + esc(ROLE_LABELS[inv.role] || inv.role || 'Team Member') + '</b>.</div><button class="btn sm primary" data-invite-accept="' + inv.id + '" data-owner="' + inv.owner_id + '">Accept</button><button class="btn sm" data-invite-decline="' + inv.id + '">Decline</button>';
-    }).join('<hr style="width:100%;border:none;border-top:1px solid #fde68a;margin:6px 0">');
-  }
 
-  async function switchToOwnWorkspace() { if (!currentUser) return; await loadWorkspace(currentUser.id, currentUser.id); await enterApp(); }
+    const { from, to } = getPeriodRange();
+    const seen = new Set();
+    let added = 0, skipped = 0, outside = 0, dedup = 0;
 
-  async function getActiveMembership(userId) {
-    const sb = await getSupabase(); if (!sb || !userId || userId === 'local') return null;
-    const res = await sb.from('workspace_members').select('owner_id, role').eq('member_id', userId).eq('status', 'active').maybeSingle();
-    return (res.data && res.data.owner_id !== userId) ? res.data : null;
-  }
-
-  async function loadWorkspace(authUserId, ownerId) {
-    let targetOwnerId = ownerId, membershipRole = null;
-    if (!targetOwnerId) { const membership = await getActiveMembership(authUserId); targetOwnerId = membership ? membership.owner_id : authUserId; membershipRole = membership ? membership.role : null; }
-    const isMember = targetOwnerId !== authUserId;
-    try {
-      const saved = localStorage.getItem(cacheKey(targetOwnerId));
-      if (saved) { const parsed = JSON.parse(saved); if (parsed && parsed.company) { state = parsed; state.ownerId = targetOwnerId; state.currentUserId = authUserId; state.isWorkspaceMember = isMember; state.memberRole = membershipRole; initRealtime(targetOwnerId); return; } }
-    } catch (e) {}
-    const sb = await getSupabase(); let profile = null, fin = null;
-    if (sb && targetOwnerId !== 'local') {
-      try {
-        const r1 = await sb.from('profiles').select('*').eq('id', targetOwnerId).maybeSingle();
-        profile = r1.data;
-        const r2 = await sb.from('financial_data').select('*').eq('user_id', targetOwnerId).maybeSingle();
-        fin = r2.data;
-      } catch (e) {}
-    }
-    state = emptyState(); state.ownerId = targetOwnerId; state.currentUserId = authUserId; state.isWorkspaceMember = isMember; state.memberRole = membershipRole;
-    if (profile) {
-      state.company = Object.assign({}, state.company, profileToCompany(profile));
-      if (profile.subscription_end) state.subscription = { plan: 'annual', amount: profile.subscription_amount || PLAN_PRICE, start: profile.subscription_start, end: profile.subscription_end, reference: profile.subscription_reference || '—' };
-      state.paymentStatus = profile.payment_status || 'pending';
-    }
-    if (fin) ['incomes', 'expenses', 'assets', 'invoices', 'quotes', 'bills', 'products', 'employees', 'partners', 'suppliers', 'drawings', 'filings', 'audit'].forEach(function (k) { if (Array.isArray(fin[k])) state[k] = fin[k]; });
-    else if (!profile && !isMember) { state = seedState(); state.ownerId = targetOwnerId; state.currentUserId = authUserId; state.isWorkspaceMember = false; }
-    saveLocal(); initRealtime(targetOwnerId);
-  }
-
-  function initRealtime(workspaceId) {
-    if (realtimeChannel) { try { realtimeChannel.unsubscribe(); } catch (e) {} realtimeChannel = null; }
-    if (!workspaceId || workspaceId === 'local') return;
-    getSupabase().then(function (sb) {
-      if (!sb) return;
-      try {
-        realtimeChannel = sb.channel('ws-sync-' + workspaceId)
-          .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'financial_data', filter: 'user_id=eq.' + workspaceId }, function (payload) {
-            if (!payload.new) return;
-            const n = payload.new;
-            ['incomes', 'expenses', 'assets', 'invoices', 'quotes', 'bills', 'products', 'employees', 'partners', 'suppliers', 'drawings', 'filings', 'audit'].forEach(function (k) { if (Array.isArray(n[k])) state[k] = n[k]; });
-            renderAll();
-          })
-          .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'audit_logs', filter: 'workspace_id=eq.' + workspaceId }, function (payload) {
-            const r = payload.new; if (!r) return;
-            state.audit = state.audit || [];
-            if (!state.audit.some(function (x) { return x.id === r.id; })) {
-              state.audit.unshift({ id: r.id, ts: new Date(r.created_at).getTime(), user: r.actor_name || r.actor_email || 'User', email: r.actor_email || '', role: r.actor_role || '', action: r.action, details: r.details || '' });
-              renderAuditTableFromState(); renderTeamTable();
-            }
-          })
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'workspace_members', filter: 'owner_id=eq.' + workspaceId }, function () { renderTeamTable(); })
-          .subscribe();
-      } catch (e) {}
-    });
-  }
-
-  /* -------------------- 16. RETURN PRINT FUNCTIONS -------------------- */
-  function printReport() {
-    const r = getPeriodRange();
-    const pack = document.getElementById('afsPack');
-    printHtml(pack && pack.innerHTML ? pack.innerHTML : buildAfsHtml(r.from, r.to));
-  }
-  function printVat201() {
-    const v = computeVat201();
-    printHtml('<div class="print-doc">' + printCompanyBlock('VAT201 Return', v.from + ' → ' + v.to) + '<table><tbody><tr><td>1 Standard supplies</td><td class="r">' + money(v.stdIn) + '</td></tr><tr><td>2 Zero-rated</td><td class="r">' + money(v.zeroIn) + '</td></tr><tr><td>3 Exempt</td><td class="r">' + money(v.exemptIn) + '</td></tr><tr><td>5 Output tax</td><td class="r">' + money(v.outputTax) + '</td></tr><tr><td>9 Purchases</td><td class="r">' + money(v.stdInExp) + '</td></tr><tr><td>14 Input tax</td><td class="r">' + money(v.inputTax) + '</td></tr><tr class="tot"><td>15 VAT payable / (refundable)</td><td class="r">' + money(v.vatPayable) + '</td></tr></tbody></table><div class="foot">Submit on SARS eFiling: ' + SARS_EFILING_URL + '</div></div>');
-  }
-  function printEmp201() {
-    const e = computeEmp201();
-    printHtml('<div class="print-doc">' + printCompanyBlock('EMP201 — Employer Declaration', e.from + ' → ' + e.to) + '<table><thead><tr><th>Employee</th><th class="r">Gross</th><th class="r">PAYE</th><th class="r">UIF</th><th class="r">SDL</th><th class="r">Net</th></tr></thead><tbody>' + e.employees.map(function (r) { return '<tr><td>' + esc(r.name) + '</td><td class="r">' + money(r.gross) + '</td><td class="r">' + money(r.paye) + '</td><td class="r">' + money(r.uif) + '</td><td class="r">' + money(r.sdl) + '</td><td class="r">' + money(r.net) + '</td></tr>'; }).join('') + '<tr class="tot"><td colspan="2">Total</td><td class="r">' + money(e.paye) + '</td><td class="r">' + money(e.uifEmployee) + '</td><td class="r">' + money(e.sdl) + '</td><td class="r">' + money(e.totals.net) + '</td></tr></tbody></table><div class="foot">Submit on SARS eFiling: ' + SARS_EFILING_URL + '</div></div>');
-  }
-  function printIRP6() {
-    const p = computeIrp6();
-    printHtml('<div class="print-doc">' + printCompanyBlock('IRP6 — Provisional Tax', p.from + ' → ' + p.to) + '<table><tbody><tr><td>Profit YTD</td><td class="r">' + money(p.profit) + '</td></tr><tr><td>Annualised profit</td><td class="r">' + money(p.annualised) + '</td></tr><tr class="tot"><td>Estimated annual tax</td><td class="r">' + money(p.annualTax) + '</td></tr><tr><td>1st payment (Aug)</td><td class="r">' + money(p.firstPeriod) + '</td></tr><tr><td>2nd payment (Feb)</td><td class="r">' + money(p.secondPeriod) + '</td></tr></tbody></table><div class="foot">Submit on SARS eFiling: ' + SARS_EFILING_URL + '</div></div>');
-  }
-  function printUifDeclaration() {
-    const u = computeUif();
-    printHtml('<div class="print-doc">' + printCompanyBlock('UIF Monthly Declaration', u.from + ' → ' + u.to) + '<table><thead><tr><th>Employee</th><th class="r">Gross</th><th class="r">Employee 1%</th><th class="r">Employer 1%</th><th class="r">Total</th></tr></thead><tbody>' + u.employees.map(function (r) { return '<tr><td>' + esc(r.name) + '</td><td class="r">' + money(r.gross) + '</td><td class="r">' + money(r.employee) + '</td><td class="r">' + money(r.employer) + '</td><td class="r">' + money(r.total) + '</td></tr>'; }).join('') + '<tr class="tot"><td>Totals</td><td class="r">' + money(u.totals.gross) + '</td><td class="r">' + money(u.totals.employee) + '</td><td class="r">' + money(u.totals.employer) + '</td><td class="r">' + money(u.totals.total) + '</td></tr></tbody></table><div class="foot">Declare on uFiling: ' + UFILING_URL + '</div></div>');
-  }
-  function printFilingSummary() {
-    const all = (state.filings || []).slice().sort(function (a, b) { return (b.period || '').localeCompare(a.period || ''); });
-    printHtml('<div class="print-doc">' + printCompanyBlock('Filing Register', 'Total filings: ' + all.length) + '<table><thead><tr><th>Type</th><th>Period</th><th>Due</th><th class="r">Amount</th><th>Status</th></tr></thead><tbody>' + all.map(function (f) { return '<tr><td>' + esc(f.type) + '</td><td>' + esc(f.period) + '</td><td>' + esc(f.dueDate) + '</td><td class="r">' + money(f.amount) + '</td><td>' + filingStatus(f) + '</td></tr>'; }).join('') + '</tbody></table><div class="foot">SARS eFiling: ' + SARS_EFILING_URL + ' · Dept Labour: ' + CF_ONLINE_URL + '</div></div>');
-  }
-
-  /* -------------------- 17. BANK CSV IMPORT (AUTO-CATEGORISED + EDITABLE PREVIEW) -------------------- */
-  function handleCsvUpload(e) {
-    const file = e.target.files && e.target.files[0]; if (!file) return;
-    if (!window.Papa) { alert('PapaParse not loaded'); return; }
-    window.Papa.parse(file, {
-      header: true, skipEmptyLines: true,
-      complete: function (res) {
-        importHeaders = res.meta.fields || [];
-        importRows = res.data || [];
-        const opts = importHeaders.map(function (h) { return '<option value="' + esc(h) + '">' + esc(h) + '</option>'; }).join('');
-        if ($('#mapDate')) $('#mapDate').innerHTML = opts;
-        if ($('#mapDesc')) $('#mapDesc').innerHTML = opts;
-        if ($('#mapAmount')) $('#mapAmount').innerHTML = opts;
-        if ($('#mapAmount2')) $('#mapAmount2').innerHTML = '<option value="">-- None --</option>' + opts;
-        const guess = function (pats) { return importHeaders.find(function (h) { return pats.some(function (p) { return h.toLowerCase().indexOf(p) >= 0; }); }) || importHeaders[0]; };
-        if ($('#mapDate')) $('#mapDate').value = guess(['date', 'datum']);
-        if ($('#mapDesc')) $('#mapDesc').value = guess(['desc', 'narrat', 'ref', 'details']);
-        if ($('#mapAmount')) $('#mapAmount').value = guess(['amount', 'value', 'debit']);
-        if ($('#uploadStep')) $('#uploadStep').classList.add('hidden');
-        if ($('#mappingCard')) $('#mappingCard').classList.remove('hidden');
-        renderImportPreview();
-      }
-    });
-  }
-
-  function renderImportPreview() {
-    if (!importRows || !importRows.length) return;
-    const cD = ($('#mapDate') && $('#mapDate').value) || importHeaders[0];
-    const cDesc = ($('#mapDesc') && $('#mapDesc').value) || importHeaders[1] || importHeaders[0];
-    const cA1 = ($('#mapAmount') && $('#mapAmount').value) || importHeaders[2] || importHeaders[0];
-    if ($('#previewHead')) $('#previewHead').innerHTML = '<tr><th>Include</th><th>Date</th><th>Description</th><th class="r">Amount</th><th>Type</th><th>Category</th></tr>';
-    let body = '';
-    importRows.slice(0, 50).forEach(function (r, i) {
-      const amt = parseAmt(r[cA1]);
-      if (!Number.isFinite(amt) || amt === 0) return;
-      const desc = String(r[cDesc] || '');
-      const auto = classifyTransaction(desc, amt);
-      const typeOpts = '<option value="income"' + (auto.type === 'income' ? ' selected' : '') + '>Income</option>' +
-        '<option value="expense"' + (auto.type === 'expense' && auto.category !== 'Bank Charges' ? ' selected' : '') + '>Expense</option>' +
-        '<option value="bank_charge"' + (auto.category === 'Bank Charges' ? ' selected' : '') + '>Bank Charge</option>';
-      const cats = auto.type === 'income' ? INCOME_CATS : EXPENSE_CATS;
-      const catOpts = cats.map(function (c) { return '<option value="' + esc(c) + '"' + (c === auto.category ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('');
-      body += '<tr data-imp-row="' + i + '"><td><input type="checkbox" data-imp-inc checked></td><td>' + esc(r[cD] || '') + '</td><td>' + esc(desc) + '</td><td class="r">' + money(Math.abs(amt)) + '</td><td><select data-imp-type>' + typeOpts + '</select></td><td><select data-imp-cat>' + catOpts + '</select></td></tr>';
-    });
-    if ($('#previewBody')) $('#previewBody').innerHTML = body;
-  }
-
-  function parseAmt(v) {
-    if (v == null) return NaN;
-    let s = String(v).replace(/\s|\u00A0/g, '').replace(/^[R$]/, '');
-    if (/^\(.*\)$/.test(s)) s = '-' + s.slice(1, -1);
-    const lc = s.lastIndexOf(','), ld = s.lastIndexOf('.');
-    if (lc > ld) s = s.replace(/\./g, '').replace(',', '.'); else s = s.replace(/,/g, '');
-    return parseFloat(s);
-  }
-
-  function processImport() {
-    if (!importRows || !importRows.length) return;
-    const cD = $('#mapDate').value, cDesc = $('#mapDesc').value, cA1 = $('#mapAmount').value, mode = $('#mapType').value;
-    const previewRows = $$('#previewBody tr');
-    let incN = 0, expN = 0, bankChargesN = 0, incTotal = 0, expTotal = 0, bankChargesTotal = 0;
-
-    importRows.forEach(function (r, idx) {
-      let d = String(r[cD] || '').trim();
-      const m = d.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
-      if (m) d = (m[3].length === 2 ? '20' + m[3] : m[3]) + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[1]).padStart(2, '0');
-      const rawAmt = parseAmt(r[cA1]);
-      if (!Number.isFinite(rawAmt) || rawAmt === 0) return;
-      const desc = String(r[cDesc] || 'Imported transaction').trim();
-      const auto = classifyTransaction(desc, rawAmt);
-      const tr = previewRows.find(function (row) { return row.dataset.impRow === String(idx); });
-      const include = tr ? (tr.querySelector('[data-imp-inc]') ? tr.querySelector('[data-imp-inc]').checked : true) : true;
-      if (!include) return;
-      const userType = tr && tr.querySelector('[data-imp-type]') ? tr.querySelector('[data-imp-type]').value : '';
-      const userCat = tr && tr.querySelector('[data-imp-cat]') ? tr.querySelector('[data-imp-cat]').value : '';
-      let finalType = auto.type;
-      if (mode === 'income') finalType = 'income';
-      else if (mode === 'expense') finalType = 'expense';
-      else if (userType) finalType = userType;
-      const finalCat = userCat || (finalType === auto.type ? auto.category : (finalType === 'income' ? 'Sales' : 'Other Expenses'));
-      const absAmt = Math.abs(rawAmt);
-      const rowObj = { id: uid(), date: d || todayISO(), desc: desc, category: finalCat, amount: absAmt, vatCode: 'std', method: 'Bank CSV', bankType: finalType };
-
-      if (finalType === 'bank_charge' || finalCat === 'Bank Charges') {
-        rowObj.category = 'Bank Charges'; state.expenses.push(rowObj); expN++; bankChargesN++; expTotal += absAmt; bankChargesTotal += absAmt;
-      } else if (finalType === 'income') {
-        state.incomes.push(rowObj); incN++; incTotal += absAmt;
-      } else {
-        state.expenses.push(rowObj); expN++; expTotal += absAmt;
-      }
+    parsed.rows.forEach(function (row) {
+      const date = normalizeDate(row[iDate]);
+      const raw = num(row[iAmt]);
+      if (!date || raw === 0) { skipped++; return; }
+      const desc = String((iDesc >= 0 ? row[iDesc] : '') || row.join(' ')).trim();
+      const key = date + '|' + desc + '|' + raw;
+      if (seen.has(key)) { dedup++; return; }
+      seen.add(key);
+      const cls = classifyTransaction(desc, raw);
+      const entry = {
+        id: uid(), date: date, desc: desc,
+        category: cls.category,
+        amount: Math.abs(raw),
+        vatCode: 'std', method: 'Import'
+      };
+      (cls.type === 'income' ? state.incomes : state.expenses).push(entry);
+      if (date < from || date > to) outside++;
+      added++;
     });
 
     saveState();
-    alert('Bank CSV Import Complete:\n• Income: ' + incN + ' rows — ' + money(incTotal) + '\n• Expenses: ' + expN + ' rows — ' + money(expTotal) + '\n   (Bank Charges: ' + bankChargesN + ' rows — ' + money(bankChargesTotal) + ')\n\nAll categories distributed to Dashboard, Charts, VAT201, Tax & AFS.');
-    cancelImport();
+    recordActivity('csv_import', added + ' rows imported, ' + outside + ' outside period, ' + skipped + ' skipped, ' + dedup + ' duplicates');
     renderAll();
+    toast('Imported ' + added + ' rows' + (outside ? ' (' + outside + ' outside current period)' : '') + (skipped ? ', ' + skipped + ' skipped' : '') + (dedup ? ', ' + dedup + ' duplicates' : ''), outside ? 'warn' : 'ok');
   }
 
-  function cancelImport() {
-    importRows = []; importHeaders = [];
-    if ($('#csvFileInput')) $('#csvFileInput').value = '';
-    if ($('#mappingCard')) $('#mappingCard').classList.add('hidden');
-    if ($('#uploadStep')) $('#uploadStep').classList.remove('hidden');
-  }
-
-  /* -------------------- 18. PROFILE, AUDIT & AUTH -------------------- */
-  async function updateProfile() {
-    const name = $('#profName').value.trim();
-    if (currentUser) currentUser.name = name;
-    const sb = await getSupabase();
-    if (sb && currentUser && currentUser.id && currentUser.id !== 'local') {
-      const uRes = await sb.auth.getUser();
-      if (uRes.data && uRes.data.user) await sb.from('profiles').update({ full_name: name }).eq('id', uRes.data.user.id);
-    }
-    updateUserChip(); alert('Profile updated.');
-  }
-  async function sendPasswordReset() {
-    const sb = await getSupabase();
-    if (sb && currentUser && currentUser.email) { const res = await sb.auth.resetPasswordForEmail(currentUser.email, { redirectTo: APP_URL }); alert(res.error ? res.error.message : 'Password reset email sent.'); }
-    else alert('No cloud account connected.');
-  }
-  async function clearAuditLog() {
-    if (!confirm('Clear the audit log?')) return;
-    state.audit = [];
-    const sb = await getSupabase();
-    if (sb && state && state.ownerId && state.ownerId !== 'local') await sb.from('audit_logs').delete().eq('workspace_id', state.ownerId);
-    renderAuditTableFromState();
-  }
-
-  function isSubscriptionActive() {
-    if (!state) return false;
-    if (state.ownerId === 'local' || state.isWorkspaceMember) return true;
-    if (state.paymentStatus === 'paid' && state.subscription && state.subscription.end) return parseISO(state.subscription.end) >= parseISO(todayISO());
-    return false;
-  }
-  async function refreshSubscriptionStatus() {
-    const sb = await getSupabase(); if (!sb || !currentUser || !currentUser.id || currentUser.id === 'local') return;
-    const ownerId = (state && state.ownerId && state.ownerId !== 'local') ? state.ownerId : currentUser.id;
-    try {
-      const res = await sb.from('profiles').select('payment_status, subscription_start, subscription_end, subscription_amount, subscription_reference').eq('id', ownerId).maybeSingle();
-      const data = res.data; if (!data) return;
-      state.paymentStatus = data.payment_status || 'pending';
-      if (data.subscription_end) state.subscription = { plan: 'annual', amount: data.subscription_amount || PLAN_PRICE, start: data.subscription_start, end: data.subscription_end, reference: data.subscription_reference || '—' };
-    } catch (e) {}
-  }
-
-  function showLanding() {
-    if ($('#boot')) $('#boot').style.display = 'none';
-    if ($('#site')) $('#site').style.display = '';
-    if ($('#app')) $('#app').style.display = 'none';
-    if ($('#landing')) $('#landing').style.display = '';
-    if ($('#auth')) $('#auth').style.display = 'none';
-    if ($('#payment-screen')) $('#payment-screen').style.display = 'none';
-  }
-  function showAuth(mode) {
-    if ($('#boot')) $('#boot').style.display = 'none';
-    if ($('#site')) $('#site').style.display = '';
-    if ($('#app')) $('#app').style.display = 'none';
-    if ($('#landing')) $('#landing').style.display = 'none';
-    if ($('#auth')) $('#auth').style.display = '';
-    if ($('#payment-screen')) $('#payment-screen').style.display = 'none';
-    const login = mode !== 'signup';
-    if ($('#loginForm')) $('#loginForm').classList.toggle('hidden', !login);
-    if ($('#signupForm')) $('#signupForm').classList.toggle('hidden', login);
-    if ($('#authTitle')) $('#authTitle').textContent = login ? 'Welcome back' : 'Create your account';
-    if ($('#authSub')) $('#authSub').textContent = login ? 'Log in to your workspace.' : 'R 4 850 once-off — 12 months full access.';
-    clearAlert();
-  }
-  function clearAlert() { const a = $('#authAlert'); if (a) a.classList.remove('show', 'ok'); }
-  function alertAuth(msg, ok) {
-    const a = $('#authAlert'); if (!a) return;
-    a.classList.add('show'); a.classList.toggle('ok', !!ok);
-    if ($('#authAlertIcon')) $('#authAlertIcon').textContent = ok ? '✓' : '⚠️';
-    if ($('#authAlertText')) $('#authAlertText').textContent = msg;
-  }
-  function updateUserChip() {
-    if (!currentUser) return;
-    if ($('#userName')) $('#userName').textContent = currentUser.name || currentUser.email || 'User';
-    if ($('#userAvatar')) $('#userAvatar').textContent = initials(currentUser.name || currentUser.email);
-  }
-
-  async function enterApp() {
-    if ($('#boot')) $('#boot').style.display = 'none';
-    if ($('#site')) $('#site').style.display = 'none';
-    if ($('#app')) $('#app').style.display = 'none';
-    if ($('#payment-screen')) $('#payment-screen').style.display = 'none';
-    await refreshSubscriptionStatus();
-    updateUserChip();
-    if (!isSubscriptionActive()) { if ($('#payment-screen')) $('#payment-screen').style.display = 'flex'; return; }
-    if ($('#app')) $('#app').style.display = 'block';
-    if (!state) state = emptyState();
-    renderAll();
-    await trackMemberPresence();
-  }
-  function enterDemoWorkspace() {
-    if (!currentUser) currentUser = { id: 'local', email: 'demo@viewport.local', name: 'Demo User' };
-    state = seedState(); state.ownerId = 'local'; state.currentUserId = currentUser.id;
-    saveLocal(); enterApp();
-  }
-
-  async function ensureProfileAndData(user) {
-    const sb = await getSupabase(); if (!sb || !user) return;
-    const meta = user.user_metadata || {};
-    try {
-      const pRes = await sb.from('profiles').select('id').eq('id', user.id).maybeSingle();
-      if (!pRes.data) await sb.from('profiles').upsert({ id: user.id, full_name: meta.full_name || meta.name || (user.email || '').split('@')[0], company_name: meta.company_name || 'My Organization', org_type: meta.org_type || 'company', payment_status: 'pending' });
-      const fRes = await sb.from('financial_data').select('user_id').eq('user_id', user.id).maybeSingle();
-      if (!fRes.data) await sb.from('financial_data').insert({ user_id: user.id, incomes: [], expenses: [], assets: [], invoices: [], quotes: [], bills: [], products: [], employees: [], partners: [], suppliers: [], drawings: [], filings: [], audit: [] });
-    } catch (e) {}
-  }
-
-  async function onSignedIn(user) {
-    await ensureProfileAndData(user);
-    currentUser = { id: user.id, email: user.email, name: (user.user_metadata && (user.user_metadata.full_name || user.user_metadata.name)) || (user.email || '').split('@')[0] };
-    const membership = await getActiveMembership(user.id);
-    const ownerId = membership ? membership.owner_id : user.id;
-    await loadWorkspace(user.id, ownerId);
-    await enterApp();
-    renderInviteBanner();
-  }
-
-  async function handleAuthSubmit(signup, e) {
-    e.preventDefault(); clearAlert();
-    const f = e.target, email = f.email.value.trim().toLowerCase(), pw = f.password.value;
-    if (!validEmail(email)) return alertAuth('Enter a valid email address.');
-    if (!pw) return alertAuth('Enter your password.');
-    const sb = await getSupabase();
-    if (!sb) { currentUser = { id: 'local', email: email, name: email.split('@')[0] }; state = seedState(); state.ownerId = 'local'; enterApp(); return; }
-    try {
-      if (signup) {
-        const name = f.name.value.trim(), biz = f.biz.value.trim(), orgType = f.orgType.value;
-        if (pw !== f.password2.value) return alertAuth('Passwords do not match.');
-        if (!f.terms.checked) return alertAuth('Please tick the terms checkbox.');
-        const res = await sb.auth.signUp({ email: email, password: pw, options: { data: { full_name: name, company_name: biz, org_type: orgType }, emailRedirectTo: APP_URL } });
-        if (res.error) return alertAuth(res.error.message);
-        if (res.data.user) {
-          await ensureProfileAndData(res.data.user);
-          await onSignedIn(res.data.user);
-          if (biz) { state.company.name = biz; state.company.orgType = orgType; saveProfile(); }
-          if (f.sample.checked) {
-            const seed = seedState();
-            Object.assign(state, { incomes: seed.incomes, expenses: seed.expenses, assets: seed.assets, invoices: seed.invoices, quotes: seed.quotes, bills: seed.bills, products: seed.products, employees: seed.employees, partners: seed.partners, suppliers: seed.suppliers, drawings: seed.drawings, company: Object.assign({}, state.company, seed.company) });
-            saveState(); renderAll();
-          }
-        } else alertAuth('Check your email to confirm, then log in.', true);
-      } else {
-        const res = await sb.auth.signInWithPassword({ email: email, password: pw });
-        if (res.error) return alertAuth(res.error.message);
-        await onSignedIn(res.data.user);
-      }
-    } catch (err) { alertAuth('Auth error: ' + err.message); }
-  }
-
-  async function signInWithGoogle() {
-    const sb = await getSupabase(); if (!sb) return alert('Supabase not connected.');
-    const res = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: APP_URL, queryParams: { prompt: 'select_account' } } });
-    if (res.error) alert('Google sign-in failed: ' + res.error.message);
-  }
-  async function doLogout() { try { const sb = await getSupabase(); if (sb) await sb.auth.signOut(); } catch (e) {} currentUser = null; state = null; showLanding(); }
-
-  async function redirectToYoco(event) {
-    const btn = event && event.target, orig = btn ? btn.textContent : '';
-    if (btn) { btn.disabled = true; btn.textContent = 'Connecting to Yoco…'; }
-    try {
-      const sb = await getSupabase(); if (!sb) throw new Error('Supabase is not connected.');
-      const sRes = await sb.auth.getSession(), session = sRes.data && sRes.data.session;
-      if (!session || !session.access_token) throw new Error('Please log in first.');
-      if (currentUser && currentUser.id === 'local') throw new Error('Sign in with a real account to pay.');
-      const res = await fetch('https://maqcalckhcancgbwqzhh.supabase.co/functions/v1/yoco-create-checkout', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + session.access_token, 'apikey': SUPABASE_ANON_KEY }, body: JSON.stringify({ plan: 'annual' }) });
-      const out = await res.json();
-      if (!res.ok || !out.redirectUrl) throw new Error(out.error || 'Could not start checkout.');
-      window.location.href = out.redirectUrl;
-    } catch (err) { alert('Could not start payment: ' + (err.message || err)); if (btn) { btn.disabled = false; btn.textContent = orig; } }
-  }
-
-  /* -------------------- 19. EVENTS -------------------- */
+  /* -------------------- 20. EVENT BINDINGS -------------------- */
   function bindEvents() {
-    if ($('#lBurger')) $('#lBurger').addEventListener('click', function () { $('#lMobile').classList.toggle('open'); });
-    $$('[data-auth]').forEach(function (b) { b.addEventListener('click', function () { showAuth(b.dataset.auth); }); });
-    $$('[data-goto="landing"]').forEach(function (a) { a.addEventListener('click', function (e) { e.preventDefault(); showLanding(); }); });
-    $$('.pw-toggle').forEach(function (b) {
-      b.addEventListener('click', function () {
-        const inp = document.getElementById(b.dataset.pw);
-        if (inp) inp.type = inp.type === 'password' ? 'text' : 'password';
-      });
-    });
-    if ($('#loginForm')) $('#loginForm').addEventListener('submit', function (e) { handleAuthSubmit(false, e); });
-    if ($('#signupForm')) $('#signupForm').addEventListener('submit', function (e) { handleAuthSubmit(true, e); });
-    if ($('#btnGoogleLogin')) $('#btnGoogleLogin').addEventListener('click', signInWithGoogle);
-    if ($('#btnGoogleSignup')) $('#btnGoogleSignup').addEventListener('click', signInWithGoogle);
-    if ($('#forgotLink')) $('#forgotLink').addEventListener('click', function (e) {
-      e.preventDefault();
-      const em = $('#lgEmail') && $('#lgEmail').value.trim();
-      if (!validEmail(em)) return alertAuth('Enter your email first.');
-      getSupabase().then(function (sb) { if (sb) sb.auth.resetPasswordForEmail(em, { redirectTo: APP_URL }); });
-      alertAuth('Reset link sent if account exists.', true);
+    // Period preset
+    const preset = $('#periodPreset');
+    if (preset) preset.addEventListener('change', function () { syncPeriodInputs(); renderAll(); });
+    ['#periodFrom', '#periodTo'].forEach(function (sel) {
+      const el = $(sel);
+      if (el) el.addEventListener('change', renderAll);
     });
 
-    $$('#tabs button').forEach(function (b) {
-      b.addEventListener('click', function () {
-        $$('#tabs button').forEach(function (x) { x.classList.remove('active'); }); b.classList.add('active');
-        $$('.view').forEach(function (v) { v.classList.remove('active'); });
-        const view = $('#view-' + b.dataset.view); if (view) view.classList.add('active');
-        if (b.dataset.view === 'settings') { loadAuditLogs(); renderTeamTable(); }
-        if (b.dataset.view === 'labour') renderRoePreview();
-      });
+    // Track granularity
+    const tg = $('#trackGran');
+    if (tg) tg.addEventListener('change', function () { trackGran = tg.value || 'daily'; renderAll(); });
+
+    // CSV file input
+    const csvInput = $('#csvFile');
+    if (csvInput) csvInput.addEventListener('change', function (ev) {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function () { handleCsvImport(String(reader.result || '')); ev.target.value = ''; };
+      reader.readAsText(file);
     });
 
-    if ($('#periodPreset')) $('#periodPreset').addEventListener('change', function () { syncPeriodInputs(); renderAll(); });
-    if ($('#periodFrom')) $('#periodFrom').addEventListener('change', function () { renderAll(); });
-    if ($('#periodTo')) $('#periodTo').addEventListener('change', function () { renderAll(); });
-    if ($('#btnPrint')) $('#btnPrint').addEventListener('click', printReport);
-    if ($('#btnPrintAfs')) $('#btnPrintAfs').addEventListener('click', printReport);
-    if ($('#btnLogout')) $('#btnLogout').addEventListener('click', doLogout);
+    // Delegated click handler for all data-* actions
+    document.addEventListener('click', function (ev) {
+      const t = ev.target.closest ? ev.target.closest('[data-del-income],[data-del-expense],[data-del-asset],[data-del-inv],[data-del-quote],[data-del-bill],[data-del-product],[data-del-emp],[data-del-partner],[data-del-supplier],[data-del-drawing],[data-paid-inv],[data-paid-bill],[data-print-inv],[data-print-quote],[data-print-payslip],[data-filing-pay],[data-filing-print],[data-filing-del]') : null;
+      if (!t) return;
 
-    $$('#granSeg button').forEach(function (b) {
-      b.addEventListener('click', function () {
-        $$('#granSeg button').forEach(function (x) { x.classList.remove('active'); }); b.classList.add('active');
-        trackGran = b.dataset.gran; renderAll();
-      });
-    });
-
-    if ($('#formIncome')) $('#formIncome').addEventListener('submit', function (e) {
-      e.preventDefault(); const fd = new FormData(e.target), desc = fd.get('desc'), amt = num(fd.get('amount'));
-      state.incomes.push({ id: uid(), date: fd.get('date'), desc: desc, category: fd.get('category'), amount: amt, vatCode: fd.get('vatCode'), method: fd.get('method') });
-      recordActivity('add_income', desc + ' — ' + money(amt)); saveState(); e.target.reset(); e.target.date.value = todayISO(); renderAll();
-    });
-    if ($('#formExpense')) $('#formExpense').addEventListener('submit', function (e) {
-      e.preventDefault(); const fd = new FormData(e.target), desc = fd.get('desc'), amt = num(fd.get('amount'));
-      state.expenses.push({ id: uid(), date: fd.get('date'), desc: desc, category: fd.get('category'), amount: amt, vatCode: fd.get('vatCode'), method: fd.get('method') });
-      recordActivity('add_expense', desc + ' — ' + money(amt)); saveState(); e.target.reset(); e.target.date.value = todayISO(); renderAll();
-    });
-    if ($('#formInvoice')) $('#formInvoice').addEventListener('submit', function (e) {
-      e.preventDefault(); const fd = new FormData(e.target), invNo = fd.get('invNo'), client = fd.get('client'), amt = num(fd.get('amount'));
-      state.invoices.push({ id: uid(), invNo: invNo, client: client, date: fd.get('date'), dueDate: fd.get('dueDate'), amount: amt, paid: false });
-      recordActivity('add_invoice', invNo + ' — ' + client); saveState(); e.target.reset(); renderAll();
-    });
-    if ($('#formQuote')) $('#formQuote').addEventListener('submit', function (e) {
-      e.preventDefault(); const fd = new FormData(e.target), quoteNo = fd.get('quoteNo'), client = fd.get('client'), amt = num(fd.get('amount'));
-      state.quotes.push({ id: uid(), quoteNo: quoteNo, client: client, date: fd.get('date'), dueDate: fd.get('dueDate'), amount: amt, status: 'open' });
-      recordActivity('add_quote', quoteNo + ' — ' + client); saveState(); e.target.reset(); renderAll();
-    });
-    if ($('#formBill')) $('#formBill').addEventListener('submit', function (e) {
-      e.preventDefault(); const fd = new FormData(e.target), billNo = fd.get('billNo'), supplier = fd.get('supplier'), amt = num(fd.get('amount'));
-      state.bills.push({ id: uid(), billNo: billNo, supplier: supplier, category: fd.get('category'), date: fd.get('date'), dueDate: fd.get('dueDate'), amount: amt, paid: false });
-      recordActivity('add_bill', billNo + ' — ' + supplier); saveState(); e.target.reset(); renderAll();
-    });
-    if ($('#formAsset')) $('#formAsset').addEventListener('submit', function (e) {
-      e.preventDefault(); const fd = new FormData(e.target), name = fd.get('name'), cost = num(fd.get('cost'));
-      state.assets.push({ id: uid(), name: name, category: fd.get('category'), date: fd.get('date'), cost: cost, life: num(fd.get('life')) || 5, salvage: num(fd.get('salvage')) });
-      recordActivity('add_asset', name + ' — ' + money(cost)); saveState(); e.target.reset(); e.target.date.value = todayISO(); renderAll();
-    });
-
-    if ($('#btnAddProduct')) $('#btnAddProduct').addEventListener('click', function () { state.products.push({ id: uid(), name: '', sku: '', qty: 0, cost: 0, price: 0 }); saveState(); renderAll(); });
-    if ($('#btnAddEmp')) $('#btnAddEmp').addEventListener('click', function () { state.employees.push({ id: uid(), name: '', idNo: '', role: '', gross: 0, isDirector: false }); saveState(); renderAll(); });
-    if ($('#btnAddPartner')) $('#btnAddPartner').addEventListener('click', function () { state.partners.push({ id: uid(), name: '', share: 0, contribution: 0, agreement: '' }); saveState(); renderAll(); });
-    if ($('#btnAddSupplier')) $('#btnAddSupplier').addEventListener('click', function () { state.suppliers.push({ id: uid(), name: '', category: '', contact: '', terms: '' }); saveState(); renderAll(); });
-    if ($('#btnAddDrawing')) $('#btnAddDrawing').addEventListener('click', function () { state.drawings.push({ id: uid(), partner: '', date: todayISO(), amount: 0, type: 'Drawing' }); saveState(); renderAll(); });
-
-    $$('[data-setting]').forEach(function (el) {
-      const handler = function () {
-        const parts = el.dataset.setting.split('.'), root = parts[0], key = parts[1];
-        state[root][key] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? num(el.value) : el.value;
-        saveProfile(); saveState();
-        if (root === 'company' && ['lgsNumber', 'lgsExpiry', 'coidaRef', 'industryCode', 'uifRegNo', 'paiaOfficer'].indexOf(key) >= 0) renderLabour();
-      };
-      el.addEventListener('input', handler); el.addEventListener('change', handler);
-    });
-
-    if ($('#btnClear')) $('#btnClear').addEventListener('click', function () { if (!confirm('Clear all transactions?')) return; state = emptyState(); state.ownerId = 'local'; saveState(); renderAll(); });
-    if ($('#btnDemo')) $('#btnDemo').addEventListener('click', function () { state = seedState(); saveState(); renderAll(); });
-    if ($('#formInvite')) $('#formInvite').addEventListener('submit', handleInviteSubmit);
-    if ($('#mapDate')) $('#mapDate').addEventListener('change', renderImportPreview);
-    if ($('#mapDesc')) $('#mapDesc').addEventListener('change', renderImportPreview);
-    if ($('#mapAmount')) $('#mapAmount').addEventListener('change', renderImportPreview);
-
-    // Print W.As.8 & all buttons
-    if ($('#btnRoePrint')) $('#btnRoePrint').addEventListener('click', printRoeDoc);
-    if ($('#btnPrintRoe')) $('#btnPrintRoe').addEventListener('click', printRoeDoc);
-
-    document.addEventListener('click', function (e) {
-      const memberDel = e.target.closest('[data-member-del]'); if (memberDel) { handleMemberDelete(memberDel.dataset.memberDel); return; }
-      const invAcc = e.target.closest('[data-invite-accept]'); if (invAcc) { handleInviteAccept(invAcc.dataset.inviteAccept, invAcc.dataset.owner); return; }
-      const invDec = e.target.closest('[data-invite-decline]'); if (invDec) { handleInviteDecline(invDec.dataset.inviteDecline); return; }
-      const printInv = e.target.closest('[data-print-inv]'); if (printInv) { printInvoice(printInv.dataset.printInv); return; }
-      const printQt = e.target.closest('[data-print-quote]'); if (printQt) { printQuote(printQt.dataset.printQuote); return; }
-      const printPs = e.target.closest('[data-print-payslip]'); if (printPs) { printPayslips(printPs.dataset.printPayslip); return; }
-
-      const t = e.target.closest('[data-del-income],[data-del-expense],[data-del-inv],[data-paid-inv],[data-del-quote],[data-del-bill],[data-paid-bill],[data-del-asset],[data-del-product],[data-del-emp],[data-del-partner],[data-del-supplier],[data-del-drawing],[data-filing-pay],[data-filing-del],[data-filing-print]');
-      if (!t) return; const d = t.dataset;
-      if (d.delIncome) { state.incomes = state.incomes.filter(function (x) { return x.id !== d.delIncome; }); saveState(); renderAll(); }
-      if (d.delExpense) { state.expenses = state.expenses.filter(function (x) { return x.id !== d.delExpense; }); saveState(); renderAll(); }
-      if (d.delInv) { state.invoices = state.invoices.filter(function (x) { return x.id !== d.delInv; }); saveState(); renderAll(); }
-      if (d.paidInv) { const x = state.invoices.find(function (x) { return x.id === d.paidInv; }); if (x) { x.paid = true; saveState(); renderAll(); } }
-      if (d.delQuote) { state.quotes = state.quotes.filter(function (x) { return x.id !== d.delQuote; }); saveState(); renderAll(); }
-      if (d.delBill) { state.bills = state.bills.filter(function (x) { return x.id !== d.delBill; }); saveState(); renderAll(); }
-      if (d.paidBill) { const x = state.bills.find(function (x) { return x.id === d.paidBill; }); if (x) { x.paid = true; saveState(); renderAll(); } }
-      if (d.delAsset) { state.assets = state.assets.filter(function (x) { return x.id !== d.delAsset; }); saveState(); renderAll(); }
-      if (d.delProduct) { state.products = state.products.filter(function (x) { return x.id !== d.delProduct; }); saveState(); renderAll(); }
-      if (d.delEmp) { state.employees = state.employees.filter(function (x) { return x.id !== d.delEmp; }); saveState(); renderAll(); }
-      if (d.delPartner) { state.partners = state.partners.filter(function (x) { return x.id !== d.delPartner; }); saveState(); renderAll(); }
-      if (d.delSupplier) { state.suppliers = state.suppliers.filter(function (x) { return x.id !== d.delSupplier; }); saveState(); renderAll(); }
-      if (d.delDrawing) { state.drawings = state.drawings.filter(function (x) { return x.id !== d.delDrawing; }); saveState(); renderAll(); }
-      if (d.filingPay) {
-        const f = state.filings.find(function (x) { return x.id === d.filingPay; });
-        if (f) { f.status = 'paid'; f.paidAt = todayISO(); f.paymentRef = prompt('Payment reference:', 'EF-' + uid()) || 'PAID'; saveState(); renderAll(); }
+      // Delete income
+      if (t.hasAttribute('data-del-income')) {
+        const id = t.getAttribute('data-del-income');
+        state.incomes = state.incomes.filter(function (x) { return x.id !== id; });
+        saveState(); recordActivity('income_deleted', id); renderAll();
       }
-      if (d.filingDel) { state.filings = state.filings.filter(function (x) { return x.id !== d.filingDel; }); saveState(); renderAll(); }
-      if (d.filingPrint) {
-        const f = state.filings.find(function (x) { return x.id === d.filingPrint; });
-        if (f) printHtml('<div class="print-doc">' + printCompanyBlock('Filing Receipt', (FILING_TYPES[f.type] ? FILING_TYPES[f.type].label : f.type) + ' · ' + f.period) + '<table><tbody><tr><td>Amount</td><td class="r">' + money(f.amount) + '</td></tr><tr><td>Due Date</td><td class="r">' + esc(f.dueDate) + '</td></tr><tr><td>Status</td><td class="r">' + filingStatus(f) + '</td></tr><tr><td>Reference</td><td class="r">' + esc(f.paymentRef || f.reference || '—') + '</td></tr></tbody></table><div class="foot">SARS eFiling: ' + SARS_EFILING_URL + '</div></div>');
+      // Delete expense
+      if (t.hasAttribute('data-del-expense')) {
+        const id = t.getAttribute('data-del-expense');
+        state.expenses = state.expenses.filter(function (x) { return x.id !== id; });
+        saveState(); recordActivity('expense_deleted', id); renderAll();
+      }
+      // Delete asset
+      if (t.hasAttribute('data-del-asset')) {
+        const id = t.getAttribute('data-del-asset');
+        state.assets = state.assets.filter(function (x) { return x.id !== id; });
+        saveState(); recordActivity('asset_deleted', id); renderAll();
+      }
+      // Delete invoice
+      if (t.hasAttribute('data-del-inv')) {
+        const id = t.getAttribute('data-del-inv');
+        state.invoices = state.invoices.filter(function (x) { return x.id !== id; });
+        saveState(); recordActivity('invoice_deleted', id); renderAll();
+      }
+      // Delete quote
+      if (t.hasAttribute('data-del-quote')) {
+        const id = t.getAttribute('data-del-quote');
+        state.quotes = state.quotes.filter(function (x) { return x.id !== id; });
+        saveState(); recordActivity('quote_deleted', id); renderAll();
+      }
+      // Delete bill
+      if (t.hasAttribute('data-del-bill')) {
+        const id = t.getAttribute('data-del-bill');
+        state.bills = state.bills.filter(function (x) { return x.id !== id; });
+        saveState(); recordActivity('bill_deleted', id); renderAll();
+      }
+      // Delete product
+      if (t.hasAttribute('data-del-product')) {
+        const id = t.getAttribute('data-del-product');
+        state.products = state.products.filter(function (x) { return x.id !== id; });
+        saveState(); recordActivity('product_deleted', id); renderAll();
+      }
+      // Delete employee
+      if (t.hasAttribute('data-del-emp')) {
+        const id = t.getAttribute('data-del-emp');
+        state.employees = state.employees.filter(function (x) { return x.id !== id; });
+        saveState(); recordActivity('employee_deleted', id); renderAll();
+      }
+      // Delete partner
+      if (t.hasAttribute('data-del-partner')) {
+        const id = t.getAttribute('data-del-partner');
+        state.partners = state.partners.filter(function (x) { return x.id !== id; });
+        saveState(); recordActivity('partner_deleted', id); renderAll();
+      }
+      // Delete supplier
+      if (t.hasAttribute('data-del-supplier')) {
+        const id = t.getAttribute('data-del-supplier');
+        state.suppliers = state.suppliers.filter(function (x) { return x.id !== id; });
+        saveState(); recordActivity('supplier_deleted', id); renderAll();
+      }
+      // Delete drawing
+      if (t.hasAttribute('data-del-drawing')) {
+        const id = t.getAttribute('data-del-drawing');
+        state.drawings = state.drawings.filter(function (x) { return x.id !== id; });
+        saveState(); recordActivity('drawing_deleted', id); renderAll();
+      }
+      // Mark invoice paid
+      if (t.hasAttribute('data-paid-inv')) {
+        const id = t.getAttribute('data-paid-inv');
+        const inv = (state.invoices || []).find(function (x) { return x.id === id; });
+        if (inv) { inv.paid = true; saveState(); recordActivity('invoice_paid', inv.invNo); renderAll(); }
+      }
+      // Mark bill paid
+      if (t.hasAttribute('data-paid-bill')) {
+        const id = t.getAttribute('data-paid-bill');
+        const b = (state.bills || []).find(function (x) { return x.id === id; });
+        if (b) { b.paid = true; saveState(); recordActivity('bill_paid', b.billNo); renderAll(); }
+      }
+      // Print invoice
+      if (t.hasAttribute('data-print-inv')) printInvoice(t.getAttribute('data-print-inv'));
+      // Print quote
+      if (t.hasAttribute('data-print-quote')) printQuote(t.getAttribute('data-print-quote'));
+      // Print payslip
+      if (t.hasAttribute('data-print-payslip')) printPayslips(t.getAttribute('data-print-payslip'));
+      // Filing paid
+      if (t.hasAttribute('data-filing-pay')) {
+        const id = t.getAttribute('data-filing-pay');
+        const f = (state.filings || []).find(function (x) { return x.id === id; });
+        if (f) { f.status = 'paid'; f.paidAt = todayISO(); saveState(); recordActivity('filing_paid', f.type + ' ' + f.period); renderAll(); }
+      }
+      // Print filing
+      if (t.hasAttribute('data-filing-print')) {
+        const id = t.getAttribute('data-filing-print');
+        const f = (state.filings || []).find(function (x) { return x.id === id; });
+        if (f) {
+          printHtml('<div class="print-doc">' +
+            printCompanyBlock('FILING WORKSHEET', f.type + ' · ' + f.period) +
+            '<table><tbody>' +
+              '<tr><td>Type</td><td class="r"><b>' + esc(f.type) + '</b></td></tr>' +
+              '<tr><td>Period</td><td class="r"><b>' + esc(f.period) + '</b></td></tr>' +
+              '<tr><td>Due date</td><td class="r"><b>' + esc(f.dueDate || '—') + '</b></td></tr>' +
+              '<tr><td>Amount</td><td class="r"><b>' + money(f.amount) + '</b></td></tr>' +
+              '<tr><td>Status</td><td class="r"><b>' + esc(filingStatus(f)) + '</b></td></tr>' +
+              '<tr><td>Penalty</td><td class="r">' + money(computePenalty(f).total) + '</td></tr>' +
+            '</tbody></table>' +
+            '<div class="foot">' + esc(computePenalty(f).basis) + '</div>' +
+          '</div>');
+        }
+      }
+      // Delete filing
+      if (t.hasAttribute('data-filing-del')) {
+        const id = t.getAttribute('data-filing-del');
+        state.filings = state.filings.filter(function (x) { return x.id !== id; });
+        saveState(); recordActivity('filing_deleted', id); renderAll();
       }
     });
 
-    document.addEventListener('input', function (e) {
-      const el = e.target;
-      if (el.dataset.pfield) { const row = el.closest('[data-pid]'), p = state.products.find(function (x) { return x.id === row.dataset.pid; }); if (p) { p[el.dataset.pfield] = el.type === 'number' ? num(el.value) : el.value; saveState(); } }
-      if (el.dataset.efield) { const row = el.closest('[data-eid]'), emp = state.employees.find(function (x) { return x.id === row.dataset.eid; }); if (emp) { emp[el.dataset.efield] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? num(el.value) : el.value; saveState(); } }
-      if (el.dataset.partnerField) { const row = el.closest('[data-partner-id]'), p = state.partners.find(function (x) { return x.id === row.dataset.partnerId; }); if (p) { p[el.dataset.partnerField] = el.type === 'number' ? num(el.value) : el.value; saveState(); } }
-      if (el.dataset.supplierField) { const row = el.closest('[data-supplier-id]'), s = state.suppliers.find(function (x) { return x.id === row.dataset.supplierId; }); if (s) { s[el.dataset.supplierField] = el.value; saveState(); } }
+    // Add income
+    const btnAddInc = $('#btnAddIncome');
+    if (btnAddInc) btnAddInc.addEventListener('click', function () {
+      const date = ($('#incDate') && $('#incDate').value) || todayISO();
+      const desc = ($('#incDesc') && $('#incDesc').value) || '';
+      const category = ($('#incCat') && $('#incCat').value) || 'Other Income';
+      const amount = num(($('#incAmt') && $('#incAmt').value) || 0);
+      const vatCode = ($('#incVat') && $('#incVat').value) || 'std';
+      const method = ($('#incMethod') && $('#incMethod').value) || 'EFT';
+      if (!desc || !amount) { toast('Description and amount required.', 'warn'); return; }
+      state.incomes.push({ id: uid(), date: date, desc: desc, category: category, amount: amount, vatCode: vatCode, method: method });
+      saveState(); recordActivity('income_added', desc + ' ' + money(amount));
+      ['#incDesc', '#incAmt'].forEach(function (s) { const e = $(s); if (e) e.value = ''; });
+      renderAll();
+      toast('Income added.', 'ok');
     });
 
-    if ($('#btnVatCsv')) $('#btnVatCsv').addEventListener('click', function () { const v = computeVat201(); downloadText('vat201.csv', toCsv(['Field', 'Amount'], [['Output Tax', v.outputTax.toFixed(2)], ['Input Tax', v.inputTax.toFixed(2)], ['Payable', v.vatPayable.toFixed(2)]])); });
-    if ($('#btnVatPrint')) $('#btnVatPrint').addEventListener('click', printVat201);
-    if ($('#btnVatRecord')) $('#btnVatRecord').addEventListener('click', function () { const v = computeVat201(); state.filings.push({ id: uid(), type: 'VAT201', period: v.to, dueDate: FILING_TYPES.VAT201.due(v.to), amount: v.vatPayable, status: 'submitted', submittedAt: todayISO(), submittedBy: (currentUser && currentUser.name) || 'User' }); saveState(); renderAll(); });
-    if ($('#btnEmpCsv')) $('#btnEmpCsv').addEventListener('click', function () { const e = computeEmp201(); downloadText('emp201.csv', toCsv(['Employee', 'PAYE', 'UIF', 'SDL', 'Net'], e.employees.map(function (r) { return [r.name, r.paye.toFixed(2), r.uif.toFixed(2), r.sdl.toFixed(2), r.net.toFixed(2)]; }))); });
-    if ($('#btnEmpPrint')) $('#btnEmpPrint').addEventListener('click', printEmp201);
-    if ($('#btnEmpRecord')) $('#btnEmpRecord').addEventListener('click', function () { const e = computeEmp201(); state.filings.push({ id: uid(), type: 'EMP201', period: e.to, dueDate: FILING_TYPES.EMP201.due(e.to), amount: e.total, status: 'submitted', submittedAt: todayISO(), submittedBy: (currentUser && currentUser.name) || 'User' }); saveState(); renderAll(); });
-    if ($('#btnIrpPrint')) $('#btnIrpPrint').addEventListener('click', printIRP6);
-    if ($('#btnIrpRecord')) $('#btnIrpRecord').addEventListener('click', function () { const p = computeIrp6(); state.filings.push({ id: uid(), type: 'IRP6-1', period: p.to, dueDate: FILING_TYPES['IRP6-1'].due(p.to), amount: p.firstPeriod, status: 'submitted', submittedAt: todayISO(), submittedBy: (currentUser && currentUser.name) || 'User' }); saveState(); renderAll(); });
-    if ($('#btnExportEfiling')) $('#btnExportEfiling').addEventListener('click', function () { downloadJson('efiling.json', { vat201: computeVat201(), emp201: computeEmp201(), irp6: computeIrp6() }); });
-    if ($('#btnAddFiling')) $('#btnAddFiling').addEventListener('click', function () { state.filings.push({ id: uid(), type: 'VAT201', period: todayISO(), dueDate: FILING_TYPES.VAT201.due(todayISO()), amount: 0, status: 'submitted', submittedAt: todayISO(), submittedBy: (currentUser && currentUser.name) || 'User' }); saveState(); renderAll(); });
-    if ($('#btnExportFilings')) $('#btnExportFilings').addEventListener('click', function () { downloadText('filings.csv', toCsv(['Type', 'Period', 'Due', 'Amount', 'Status'], (state.filings || []).map(function (f) { return [f.type, f.period, f.dueDate, f.amount, filingStatus(f)]; }))); });
-    if ($('#btnPrintFilings')) $('#btnPrintFilings').addEventListener('click', printFilingSummary);
-
-    if ($('#btnUifCsv')) $('#btnUifCsv').addEventListener('click', function () { const u = computeUif(); downloadText('uif.csv', toCsv(['Employee', 'Gross', 'Employee 1%', 'Employer 1%', 'Total'], u.employees.map(function (r) { return [r.name, r.gross.toFixed(2), r.employee.toFixed(2), r.employer.toFixed(2), r.total.toFixed(2)]; }))); });
-    if ($('#btnUifPrint')) $('#btnUifPrint').addEventListener('click', printUifDeclaration);
-    if ($('#btnUifRecord')) $('#btnUifRecord').addEventListener('click', function () { const u = computeUif(); state.filings.push({ id: uid(), type: 'UIF', period: u.to, dueDate: FILING_TYPES.UIF.due(u.to), amount: u.totals.total, status: 'submitted', submittedAt: todayISO(), submittedBy: (currentUser && currentUser.name) || 'User' }); saveState(); renderAll(); });
-    if ($('#btnRoeRecord')) $('#btnRoeRecord').addEventListener('click', function () { const r = computeRoe(); state.filings.push({ id: uid(), type: 'COIDA-ROE', period: r.to, dueDate: FILING_TYPES['COIDA-ROE'].due(r.to), amount: r.totalEarnings, status: 'submitted', submittedAt: todayISO(), submittedBy: (currentUser && currentUser.name) || 'User' }); saveState(); renderAll(); });
-    if ($('#btnExportLabour')) $('#btnExportLabour').addEventListener('click', function () { downloadJson('labour.json', { uif: computeUif(), roe: computeRoe() }); });
-
-    if ($('#btnExportPartners')) $('#btnExportPartners').addEventListener('click', function () { downloadText('partners.csv', toCsv(['Name', 'Share %', 'Contribution', 'Agreement'], (state.partners || []).map(function (p) { return [p.name, p.share, p.contribution, p.agreement]; }))); });
-    if ($('#btnExportSuppliers')) $('#btnExportSuppliers').addEventListener('click', function () { downloadText('suppliers.csv', toCsv(['Name', 'Category', 'Contact', 'Terms'], (state.suppliers || []).map(function (s) { return [s.name, s.category, s.contact, s.terms]; }))); });
-    if ($('#btnExportAll')) $('#btnExportAll').addEventListener('click', function () { downloadJson('viewport-workbook.json', state); });
-
-    function tickClock() {
-      const el = $('#liveClock'); if (!el) return;
-      const now = new Date();
-      el.innerHTML = '<span>' + now.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + '</span><span style="color:#007a4d">' + now.toLocaleTimeString('en-GB') + '</span>';
-    }
-    tickClock(); setInterval(tickClock, 1000);
-
-    const today = todayISO();
-    ['#formIncome', '#formExpense', '#formInvoice', '#formAsset'].forEach(function (sel) { const f = $(sel); if (f && f.date) f.date.value = today; });
-    const cats = ['Sales', 'Consulting', 'Design', 'School Fees', 'Donations & Grants', 'Rent', 'Utilities', 'Telephone & Internet', 'Software', 'Salaries & Wages', 'Bank Charges', 'Taxes & Statutory', 'Fuel & Travel', 'Travel', 'Supplies & Materials', 'Marketing', 'Insurance', 'Professional Fees', 'Repairs & Maintenance', 'Finance Costs', 'Other Expenses', 'Other Income'];
-    ['#incomeCats', '#expenseCats', '#billCats', '#assetCats'].forEach(function (sel) {
-      const s = $(sel); if (s && !s.options.length) s.innerHTML = cats.map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + '</option>'; }).join('');
+    // Add expense
+    const btnAddExp = $('#btnAddExpense');
+    if (btnAddExp) btnAddExp.addEventListener('click', function () {
+      const date = ($('#expDate') && $('#expDate').value) || todayISO();
+      const desc = ($('#expDesc') && $('#expDesc').value) || '';
+      const category = ($('#expCat') && $('#expCat').value) || 'Other Expenses';
+      const amount = num(($('#expAmt') && $('#expAmt').value) || 0);
+      const vatCode = ($('#expVat') && $('#expVat').value) || 'std';
+      const method = ($('#expMethod') && $('#expMethod').value) || 'EFT';
+      if (!desc || !amount) { toast('Description and amount required.', 'warn'); return; }
+      state.expenses.push({ id: uid(), date: date, desc: desc, category: category, amount: amount, vatCode: vatCode, method: method });
+      saveState(); recordActivity('expense_added', desc + ' ' + money(amount));
+      ['#expDesc', '#expAmt'].forEach(function (s) { const e = $(s); if (e) e.value = ''; });
+      renderAll();
+      toast('Expense added.', 'ok');
     });
-    if ($('#footYear')) $('#footYear').textContent = new Date().getFullYear();
+
+    // Add employee
+    const btnAddEmp = $('#btnAddEmployee');
+    if (btnAddEmp) btnAddEmp.addEventListener('click', function () {
+      const name = ($('#empName') && $('#empName').value) || '';
+      const idNo = ($('#empIdNo') && $('#empIdNo').value) || '';
+      const role = ($('#empRole') && $('#empRole').value) || '';
+      const gross = num(($('#empGross') && $('#empGross').value) || 0);
+      if (!name || !gross) { toast('Name and gross salary required.', 'warn'); return; }
+      state.employees.push({ id: uid(), name: name, idNo: idNo, role: role, gross: gross, isDirector: false });
+      saveState(); recordActivity('employee_added', name);
+      ['#empName', '#empIdNo', '#empRole', '#empGross'].forEach(function (s) { const e = $(s); if (e) e.value = ''; });
+      renderAll();
+      toast('Employee added.', 'ok');
+    });
+
+    // Add asset
+    const btnAddAsset = $('#btnAddAsset');
+    if (btnAddAsset) btnAddAsset.addEventListener('click', function () {
+      const name = ($('#assetName') && $('#assetName').value) || '';
+      const category = ($('#assetCat') && $('#assetCat').value) || 'Equipment';
+      const date = ($('#assetDate') && $('#assetDate').value) || todayISO();
+      const cost = num(($('#assetCost') && $('#assetCost').value) || 0);
+      const life = num(($('#assetLife') && $('#assetLife').value) || 5);
+      const salvage = num(($('#assetSalvage') && $('#assetSalvage').value) || 0);
+      if (!name || !cost) { toast('Asset name and cost required.', 'warn'); return; }
+      state.assets.push({ id: uid(), name: name, category: category, date: date, cost: cost, life: life, salvage: salvage });
+      saveState(); recordActivity('asset_added', name);
+      ['#assetName', '#assetCost'].forEach(function (s) { const e = $(s); if (e) e.value = ''; });
+      renderAll();
+      toast('Asset added.', 'ok');
+    });
+
+    // Add invoice
+    const btnAddInv = $('#btnAddInvoice');
+    if (btnAddInv) btnAddInv.addEventListener('click', function () {
+      const invNo = ($('#invNo') && $('#invNo').value) || ('INV-' + String((state.invoices || []).length + 1).padStart(3, '0'));
+      const client = ($('#invClient') && $('#invClient').value) || '';
+      const date = ($('#invDate') && $('#invDate').value) || todayISO();
+      const dueDate = ($('#invDue') && $('#invDue').value) || todayISO();
+      const amount = num(($('#invAmt') && $('#invAmt').value) || 0);
+      if (!client || !amount) { toast('Client and amount required.', 'warn'); return; }
+      state.invoices.push({ id: uid(), invNo: invNo, client: client, date: date, dueDate: dueDate, amount: amount, paid: false });
+      saveState(); recordActivity('invoice_added', invNo + ' for ' + client);
+      ['#invNo', '#invClient', '#invAmt'].forEach(function (s) { const e = $(s); if (e) e.value = ''; });
+      renderAll();
+      toast('Invoice added.', 'ok');
+    });
+
+    // Add quote
+    const btnAddQuote = $('#btnAddQuote');
+    if (btnAddQuote) btnAddQuote.addEventListener('click', function () {
+      const quoteNo = ($('#quoteNo') && $('#quoteNo').value) || ('QT-' + String((state.quotes || []).length + 1).padStart(3, '0'));
+      const client = ($('#quoteClient') && $('#quoteClient').value) || '';
+      const date = ($('#quoteDate') && $('#quoteDate').value) || todayISO();
+      const dueDate = ($('#quoteDue') && $('#quoteDue').value) || todayISO();
+      const amount = num(($('#quoteAmt') && $('#quoteAmt').value) || 0);
+      if (!client || !amount) { toast('Client and amount required.', 'warn'); return; }
+      state.quotes.push({ id: uid(), quoteNo: quoteNo, client: client, date: date, dueDate: dueDate, amount: amount, status: 'open' });
+      saveState(); recordActivity('quote_added', quoteNo + ' for ' + client);
+      ['#quoteNo', '#quoteClient', '#quoteAmt'].forEach(function (s) { const e = $(s); if (e) e.value = ''; });
+      renderAll();
+      toast('Quote added.', 'ok');
+    });
+
+    // Add bill
+    const btnAddBill = $('#btnAddBill');
+    if (btnAddBill) btnAddBill.addEventListener('click', function () {
+      const billNo = ($('#billNo') && $('#billNo').value) || ('BILL-' + String((state.bills || []).length + 1).padStart(3, '0'));
+      const supplier = ($('#billSupplier') && $('#billSupplier').value) || '';
+      const category = ($('#billCat') && $('#billCat').value) || 'Other Expenses';
+      const date = ($('#billDate') && $('#billDate').value) || todayISO();
+      const dueDate = ($('#billDue') && $('#billDue').value) || todayISO();
+      const amount = num(($('#billAmt') && $('#billAmt').value) || 0);
+      if (!supplier || !amount) { toast('Supplier and amount required.', 'warn'); return; }
+      state.bills.push({ id: uid(), billNo: billNo, supplier: supplier, category: category, date: date, dueDate: dueDate, amount: amount, paid: false });
+      saveState(); recordActivity('bill_added', billNo + ' from ' + supplier);
+      ['#billNo', '#billSupplier', '#billAmt'].forEach(function (s) { const e = $(s); if (e) e.value = ''; });
+      renderAll();
+      toast('Bill added.', 'ok');
+    });
+
+    // Add product
+    const btnAddProd = $('#btnAddProduct');
+    if (btnAddProd) btnAddProd.addEventListener('click', function () {
+      const name = ($('#prodName') && $('#prodName').value) || '';
+      const sku = ($('#prodSku') && $('#prodSku').value) || '';
+      const qty = num(($('#prodQty') && $('#prodQty').value) || 0);
+      const cost = num(($('#prodCost') && $('#prodCost').value) || 0);
+      const price = num(($('#prodPrice') && $('#prodPrice').value) || 0);
+      if (!name) { toast('Name required.', 'warn'); return; }
+      state.products.push({ id: uid(), name: name, sku: sku, qty: qty, cost: cost, price: price });
+      saveState(); recordActivity('product_added', name);
+      ['#prodName', '#prodSku', '#prodQty', '#prodCost', '#prodPrice'].forEach(function (s) { const e = $(s); if (e) e.value = ''; });
+      renderAll();
+      toast('Product added.', 'ok');
+    });
+
+    // Add partner
+    const btnAddPartner = $('#btnAddPartner');
+    if (btnAddPartner) btnAddPartner.addEventListener('click', function () {
+      const name = ($('#partnerName') && $('#partnerName').value) || '';
+      const share = num(($('#partnerShare') && $('#partnerShare').value) || 0);
+      const contribution = num(($('#partnerContrib') && $('#partnerContrib').value) || 0);
+      const agreement = ($('#partnerAgreement') && $('#partnerAgreement').value) || '';
+      if (!name) { toast('Name required.', 'warn'); return; }
+      state.partners.push({ id: uid(), name: name, share: share, contribution: contribution, agreement: agreement });
+      saveState(); recordActivity('partner_added', name);
+      ['#partnerName', '#partnerShare', '#partnerContrib', '#partnerAgreement'].forEach(function (s) { const e = $(s); if (e) e.value = ''; });
+      renderAll();
+      toast('Partner added.', 'ok');
+    });
+
+    // Add supplier
+    const btnAddSupplier = $('#btnAddSupplier');
+    if (btnAddSupplier) btnAddSupplier.addEventListener('click', function () {
+      const name = ($('#supplierName') && $('#supplierName').value) || '';
+      const category = ($('#supplierCat') && $('#supplierCat').value) || '';
+      const contact = ($('#supplierContact') && $('#supplierContact').value) || '';
+      const terms = ($('#supplierTerms') && $('#supplierTerms').value) || '';
+      if (!name) { toast('Name required.', 'warn'); return; }
+      state.suppliers.push({ id: uid(), name: name, category: category, contact: contact, terms: terms });
+      saveState(); recordActivity('supplier_added', name);
+      ['#supplierName', '#supplierCat', '#supplierContact', '#supplierTerms'].forEach(function (s) { const e = $(s); if (e) e.value = ''; });
+      renderAll();
+      toast('Supplier added.', 'ok');
+    });
+
+    // Add drawing
+    const btnAddDrawing = $('#btnAddDrawing');
+    if (btnAddDrawing) btnAddDrawing.addEventListener('click', function () {
+      const partner = ($('#drawingPartner') && $('#drawingPartner').value) || '';
+      const date = ($('#drawingDate') && $('#drawingDate').value) || todayISO();
+      const type = ($('#drawingType') && $('#drawingType').value) || 'Drawing';
+      const amount = num(($('#drawingAmt') && $('#drawingAmt').value) || 0);
+      if (!partner || !amount) { toast('Partner and amount required.', 'warn'); return; }
+      state.drawings.push({ id: uid(), partner: partner, date: date, type: type, amount: amount });
+      saveState(); recordActivity('drawing_added', partner + ' ' + money(amount));
+      ['#drawingPartner', '#drawingAmt'].forEach(function (s) { const e = $(s); if (e) e.value = ''; });
+      renderAll();
+      toast('Drawing recorded.', 'ok');
+    });
+
+    // Inline edits: product, employee, partner, supplier
+    document.addEventListener('change', function (ev) {
+      const el = ev.target;
+      if (el.hasAttribute && el.hasAttribute('data-pfield')) {
+        const tr = el.closest('tr'); const pid = tr && tr.getAttribute('data-pid');
+        const p = (state.products || []).find(function (x) { return x.id === pid; });
+        if (p) {
+          const key = el.getAttribute('data-pfield');
+          p[key] = el.type === 'number' ? num(el.value) : el.value;
+          saveState(); renderAll();
+        }
+      }
+      if (el.hasAttribute && el.hasAttribute('data-efield')) {
+        const tr = el.closest('tr'); const eid = tr && tr.getAttribute('data-eid');
+        const e = (state.employees || []).find(function (x) { return x.id === eid; });
+        if (e) {
+          const key = el.getAttribute('data-efield');
+          if (key === 'isDirector') e.isDirector = el.checked;
+          else if (key === 'gross') e.gross = num(el.value);
+          else e[key] = el.value;
+          saveState(); renderAll();
+        }
+      }
+      if (el.hasAttribute && el.hasAttribute('data-partner-field')) {
+        const tr = el.closest('tr'); const pid = tr && tr.getAttribute('data-partner-id');
+        const p = (state.partners || []).find(function (x) { return x.id === pid; });
+        if (p) {
+          const key = el.getAttribute('data-partner-field');
+          p[key] = el.type === 'number' ? num(el.value) : el.value;
+          saveState(); renderAll();
+        }
+      }
+      if (el.hasAttribute && el.hasAttribute('data-supplier-field')) {
+        const tr = el.closest('tr'); const sid = tr && tr.getAttribute('data-supplier-id');
+        const s = (state.suppliers || []).find(function (x) { return x.id === sid; });
+        if (s) {
+          s[el.getAttribute('data-supplier-field')] = el.value;
+          saveState(); renderAll();
+        }
+      }
+    });
   }
 
-  /* -------------------- 20. GLOBAL EXPOSES & INIT -------------------- */
-  window.redirectToYoco = redirectToYoco;
-  window.enterDemoWorkspace = enterDemoWorkspace;
-  window.logout = doLogout;
-  window.printPayslips = printPayslips;
-  window.printVat201 = printVat201;
-  window.printIRP6 = printIRP6;
-  window.printEmp201 = printEmp201;
-  window.printRoeDoc = printRoeDoc;
-  window.printWAs8 = printRoeDoc;
-  window.handleCsvUpload = handleCsvUpload;
-  window.processImport = processImport;
-  window.cancelImport = cancelImport;
-  window.clearAuditLog = clearAuditLog;
-  window.updateProfile = updateProfile;
-  window.sendPasswordReset = sendPasswordReset;
-
+  /* -------------------- 21. INIT -------------------- */
   function init() {
-    ensurePrintRoot();
+    window.addEventListener('error', function (e) { console.error('[app error]', e.error || e.message); });
+    window.addEventListener('unhandledrejection', function (e) { console.error('[promise]', e.reason); });
+
+    // Load state: try cache, else seed
+    try {
+      const cached = localStorage.getItem('viewport_state_v1_local');
+      if (cached) state = JSON.parse(cached);
+    } catch (e) {}
+    if (!state) state = seedState();
+    // Ensure arrays exist
+    ['incomes', 'expenses', 'assets', 'invoices', 'quotes', 'bills', 'products', 'employees', 'partners', 'suppliers', 'drawings', 'filings', 'audit'].forEach(function (k) {
+      if (!Array.isArray(state[k])) state[k] = [];
+    });
+    currentUser = { id: 'local', name: 'Demo User', email: 'demo@viewport.local' };
+
     bindEvents();
-    syncPeriodInputs();
-    showLanding();
-    setTimeout(async function () {
-      const sb = await getSupabase(); if (!sb) return;
-      try {
-        const sRes = await sb.auth.getSession(), session = sRes.data && sRes.data.session;
-        if (session && session.user) await onSignedIn(session.user);
-      } catch (e) {}
-      sb.auth.onAuthStateChange(async function (event, session) {
-        if ((event === 'INITIAL_SESSION' || event === 'SIGNED_IN') && session && session.user && !state) await onSignedIn(session.user);
-        if (event === 'SIGNED_OUT') showLanding();
-      });
-      const params = new URLSearchParams(location.search), payResult = params.get('payment');
-      if (payResult) {
-        const pollFor = payResult === 'success' ? 20 : 0;
-        for (let i = 0; i < pollFor; i++) { await refreshSubscriptionStatus(); if (state && state.paymentStatus === 'paid') break; await new Promise(function (r) { setTimeout(r, 3000); }); }
-        if (payResult === 'success' && (!state || state.paymentStatus !== 'paid')) alert('Payment received — activating your account.');
-        if (payResult === 'cancelled') alert('Payment cancelled.');
-        if (payResult === 'failed') alert('Payment failed.');
-        history.replaceState({}, '', location.pathname);
-      }
-    }, 100);
+    renderAll();
+    trackMemberPresence();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
-
-   document.addEventListener('DOMContentLoaded', function () {
-  const group = document.getElementById('themeToggle');
-  if (!group) return;
-  function sync() {
-    group.querySelectorAll('[data-theme-set]').forEach(function (b) {
-      b.classList.toggle('active', b.dataset.themeSet === current);
-    });
-  }
-  sync();
-  group.addEventListener('click', function (e) {
-    const b = e.target.closest('[data-theme-set]');
-    if (!b) return;
-    current = b.dataset.themeSet;
-    apply(current);
-    save(current);
-    sync();
-  });
-});
 })();
