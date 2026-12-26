@@ -10,19 +10,13 @@ import { state } from './state.js';
 import {
   money, money0, getTerm, totalsForRange, cashUpTo, computePenalty, filingStatus,
   penaltyExposure, FILING_TYPES, computeVat201, computeEmp201, computeIrp6,
-  computeIncomeStatement, computeBalanceSheet, computeCashFlow, calcPayroll, assetDepreciation
+  computeIncomeStatement, computeBalanceSheet, computeCashFlow, calcPayroll, assetDepreciation,
+  computeUif, computeRoe
 } from './domain.js';
 import { renderBarChart, renderLineChart, renderDonutChart, renderDailyIncomeChart } from './charts.js';
-import { renderIncomeStatementTable, renderBalanceSheetTable, renderCashFlowTable } from './print-table-exports.js'; // see note below
+import { renderIncomeStatementTable, renderBalanceSheetTable, renderCashFlowTable } from './print.js';
 import { saveState, saveProfile, recordActivity } from './persistence.js';
 import { rerender } from './runtime.js';
-
-// Note: the income/balance/cashflow table renderers live in a tiny module
-// (`print-table-exports.js`) that re-exports them from print.js — but since
-// print.js doesn't export those helpers currently, we add them below to
-// print.js OR duplicate. Easiest: expose them from print.js — see file listing.
-// FOR THIS FILE we assume they're exported from print.js as
-// renderIncomeStatementTable / renderBalanceSheetTable / renderCashFlowTable.
 
 // --- track granularity (module-local, setter exported) ---
 let trackGran = 'daily';
