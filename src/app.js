@@ -438,15 +438,33 @@ export async function init() {
     const session = sessRes && sessRes.data && sessRes.data.session;
     if (session && session.user) await onSignedIn(session.user);
     else showLoginScreen();
-    sb.auth.onAuthStateChange(async (event, session2) => {
-      if (event === 'SIGNED_IN' && session2 && session2.user) await onSignedIn(session2.user);
-      else if (event === 'SIGNED_OUT') {
-        resetState(emptyState());
-        setCurrentUser(null);
-        const ov = document.getElementById('loginOverlay'); if (ov) ov.remove();
-        showLoginScreen();
-      }
-    });
+// ✅ GOOD: synchronous listener, async work deferred
+supabase.auth.onAuthStateChange((event, session) => {
+  // Defer out of the auth lock
+  setTimeout(() => {
+    handleAuthChange(event, session);
+  }, 0);
+});
+
+async function handleAuthChange(event, session) {
+  try {
+    if (!session) {
+      showAuthScreen();
+      hideBoot();
+      return;
+    }
+    await loadUserData(session.user.id); // safe: outside the lock
+    hideBoot();
+    showApp();
+  } catch (err) {
+    console.error('[auth] failed:', err);
+    showAuthScreen(); // fallback instead of spinning forever
+    hideBoot();
+  } finally {
+    // ensure loader is always hidden
+    hideBoot();
+  }
+}
   } else {
     resetState(seedState());
     setCurrentUser({ id: 'local', name: 'Demo User', email: '' });
