@@ -1,7 +1,7 @@
 // =====================================================================
 // print.js — A4 print pack + individual document printers.
 // =====================================================================
-
+import { renderIncomeStatementTable, renderBalanceSheetTable, renderCashFlowTable } from './print.js';
 import { esc, fmtDate, todayISO, num } from './utils.js';
 import { state } from './state.js';
 import {
