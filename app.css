@@ -1452,3 +1452,34 @@ table.sheet tfoot td {
   /* Strip URL suffixes on printed links */
   a[href]:after { content: ""; }
 }
+/* ================================================================
+   20 · THEME SWITCHER
+   Compact icon button — cycles system → light → dark.
+   ================================================================ */
+
+.theme-toggle {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  display: inline-grid;
+  place-items: center;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  flex: none;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+
+.theme-toggle:hover {
+  background: var(--bg-subtle);
+  color: var(--text-main);
+}
+
+.theme-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
