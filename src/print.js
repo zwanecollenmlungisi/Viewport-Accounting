@@ -354,3 +354,7 @@ export function printFilingWorksheet(f) {
     (p.basis ? '<p style="font-size:11px">' + esc(p.basis) + '</p>' : '') +
     '<div class="foot">Worksheet only — not a submission.</div></div>');
 }
+// in print.js, change these three declarations to `export function`
+export function renderIncomeStatementTable(is) { ... }
+export function renderBalanceSheetTable(bs) { ... }
+export function renderCashFlowTable(cf) { ... }
