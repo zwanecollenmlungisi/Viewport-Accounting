@@ -70,7 +70,62 @@
     editor: ['Add and edit transactions, invoices and register entries', 'View all reports and dashboards'],
     viewer: ['Read-only access to dashboards, statements and reports']
   };
+/* -------------------- 0. THEME SWITCHER -------------------- */
+(function () {
+  const THEME_KEY = 'viewport-theme';
+  const root = document.documentElement;
 
+  const ICONS = { light: '☀', dark: '☾', system: '◐' };
+  const ORDER = ['system', 'light', 'dark'];   // click cycle
+
+  function read() {
+    try { return localStorage.getItem(THEME_KEY) || 'system'; }
+    catch (e) { return 'system'; }
+  }
+
+  function apply(pref) {
+    if (pref === 'system') root.removeAttribute('data-theme');
+    else root.setAttribute('data-theme', pref);
+
+    const btn = document.getElementById('themeToggle');
+    if (btn) {
+      btn.textContent = ICONS[pref] || '◐';
+      btn.title = 'Theme: ' + pref + ' — click to change';
+      btn.setAttribute('aria-label', 'Switch theme (currently ' + pref + ')');
+    }
+  }
+
+  function save(pref) {
+    try { localStorage.setItem(THEME_KEY, pref); } catch (e) {}
+  }
+
+  let current = read();
+  apply(current);
+
+  // Wire the button once the DOM is ready (top bar may not exist yet)
+  document.addEventListener('DOMContentLoaded', function () {
+    const btn = document.getElementById('themeToggle');
+    apply(current);
+    if (!btn) return;
+    btn.addEventListener('click', function () {
+      current = ORDER[(ORDER.indexOf(current) + 1) % ORDER.length];
+      apply(current);
+      save(current);
+    });
+  });
+
+  // React to OS preference changes while in "system" mode
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  if (mq.addEventListener) {
+    mq.addEventListener('change', function () {
+      if (current === 'system') apply('system');
+    });
+  } else if (mq.addListener) {            // Safari < 14 fallback
+    mq.addListener(function () {
+      if (current === 'system') apply('system');
+    });
+  }
+})();
   /* -------------------- 2. UTILITIES -------------------- */
   const $ = (s, r) => (r || document).querySelector(s);
   const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
@@ -2255,4 +2310,23 @@
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
+
+   document.addEventListener('DOMContentLoaded', function () {
+  const group = document.getElementById('themeToggle');
+  if (!group) return;
+  function sync() {
+    group.querySelectorAll('[data-theme-set]').forEach(function (b) {
+      b.classList.toggle('active', b.dataset.themeSet === current);
+    });
+  }
+  sync();
+  group.addEventListener('click', function (e) {
+    const b = e.target.closest('[data-theme-set]');
+    if (!b) return;
+    current = b.dataset.themeSet;
+    apply(current);
+    save(current);
+    sync();
+  });
+});
 })();
