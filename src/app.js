@@ -3,6 +3,7 @@
 // This is the ONLY file that knows about everything else.
 // =====================================================================
 
+import { supabase } from './config.js';
 import {
   $, uid, num, esc, fmtDate, todayISO, normalizeDate, addMonths, validEmail,
   getPeriodRange, toast
