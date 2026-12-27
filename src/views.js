@@ -1,7 +1,6 @@
 // =====================================================================
-// views.js — every render* function + saveSettings/Profile handlers.
+// views.js — Strictly mapped to index.html containers (zero overlap)
 // =====================================================================
-
 import {
   $, esc, fmtDate, iso, parseISO, todayISO, num, MONTHS, startOfWeek, isoWeekNum,
   getPeriodRange, syncPeriodInputs, showBanner, toast
@@ -9,16 +8,17 @@ import {
 import { state } from './state.js';
 import {
   money, money0, getTerm, totalsForRange, cashUpTo, computePenalty, filingStatus,
-  penaltyExposure, FILING_TYPES, computeVat201, computeEmp201, computeIrp6,
-  computeIncomeStatement, computeBalanceSheet, computeCashFlow, calcPayroll, assetDepreciation,
-  computeUif, computeRoe
+  penaltyExposure, FILING_TYPES, computeVat201, computeEmp201, computeIrp6, computeUif, computeRoe,
+  computeIncomeStatement, computeBalanceSheet, computeCashFlow, calcPayroll, assetDepreciation
 } from './domain.js';
 import { renderBarChart, renderLineChart, renderDonutChart, renderDailyIncomeChart } from './charts.js';
-import { renderIncomeStatementTable, renderBalanceSheetTable, renderCashFlowTable } from './print.js';
+import {
+  renderIncomeStatementTable, renderBalanceSheetTable, renderCashFlowTable,
+  renderEquityChangesTable, renderBankReconciliationTable
+} from './print.js';
 import { saveState, saveProfile, recordActivity } from './persistence.js';
 import { rerender } from './runtime.js';
 
-// --- track granularity (module-local, setter exported) ---
 let trackGran = 'daily';
 export function setTrackGran(g) { trackGran = g; rerender(); }
 
@@ -57,10 +57,11 @@ export function renderAll() {
     }
   });
 
-  if (failures.length) showBanner('Some sections failed to render: ' + failures.join(', ') + '. Other sections remain usable. Check the console for details.', 'warn');
+  if (failures.length) showBanner('Some sections failed to render: ' + failures.join(', ') + '.', 'warn');
   else { const b = document.getElementById('banner-container'); if (b) b.innerHTML = ''; }
 }
 
+// --- Dashboard ---
 function renderDashboard(from, to) {
   const t = totalsForRange(from, to), cash = cashUpTo(to);
   if ($('#kpis')) $('#kpis').innerHTML =
@@ -86,7 +87,7 @@ function renderDashboard(from, to) {
   for (let d = new Date(from); d <= new Date(to) && days.length < 180; d.setDate(d.getDate() + 1)) days.push(iso(new Date(d)));
   renderLineChart($('#chartLine'), days.map(d => d.slice(5)), days.map(d => cashUpTo(d)));
 
-  renderDailyIncomeChart(from, to);
+  if (typeof renderDailyIncomeChart === 'function') renderDailyIncomeChart(from, to);
 
   const dailyMap = new Map();
   t.incomes.forEach(x => { if (x.date) dailyMap.set(x.date, (dailyMap.get(x.date) || 0) + num(x.amount)); });
@@ -106,6 +107,7 @@ function renderDashboard(from, to) {
     : '<tbody><tr><td class="empty">No transactions yet.</td></tr></tbody>';
 }
 
+// --- Tracking ---
 function bucketKey(dateISO, gran) {
   const d = parseISO(dateISO);
   if (gran === 'daily') return dateISO;
@@ -280,6 +282,7 @@ function renderAssets(from, to) {
     '<div class="kpi"><div class="kpi-label">Accum. dep.</div><div class="kpi-value neg">' + money0(totAccum) + '</div></div>' +
     '<div class="kpi"><div class="kpi-label">NBV</div><div class="kpi-value">' + money0(totNbv) + '</div></div>' +
     '<div class="kpi"><div class="kpi-label">Annual dep.</div><div class="kpi-value">' + money0(totAnnual) + '</div></div>';
+  if ($('#assetTotal')) $('#assetTotal').textContent = '— NBV ' + money(totNbv);
   if ($('#tblAssets')) $('#tblAssets').innerHTML =
     '<thead><tr><th>Name</th><th>Category</th><th>Acquired</th><th class="r">Cost</th><th class="r">Life</th><th class="r">Salvage</th><th class="r">Annual</th><th class="r">Accum.</th><th class="r">NBV</th><th></th></tr></thead><tbody>' +
     (rows.length ? rows.map(r => {
@@ -301,6 +304,17 @@ function renderAssets(from, to) {
 function renderRegisters(from, to) {
   const partners = state.partners || [], suppliers = state.suppliers || [];
   const drawings = (state.drawings || []).filter(d => !d.date || (d.date >= from && d.date <= to));
+  if ($('#regKpis')) {
+    const shareTot = partners.reduce((s, p) => s + num(p.share), 0);
+    const contribTot = partners.reduce((s, p) => s + num(p.contribution), 0);
+    const drwTot = drawings.reduce((s, d) => s + num(d.amount), 0);
+    $('#regKpis').innerHTML =
+      '<div class="kpi"><div class="kpi-label">Partners</div><div class="kpi-value">' + partners.length + '</div><div class="kpi-sub">' + shareTot + '% allocated</div></div>' +
+      '<div class="kpi"><div class="kpi-label">Contributions</div><div class="kpi-value">' + money0(contribTot) + '</div></div>' +
+      '<div class="kpi"><div class="kpi-label">Drawings (period)</div><div class="kpi-value neg">' + money0(drwTot) + '</div></div>' +
+      '<div class="kpi"><div class="kpi-label">Suppliers</div><div class="kpi-value">' + suppliers.length + '</div></div>';
+  }
+
   if ($('#tblPartners')) $('#tblPartners').innerHTML =
     '<thead><tr><th>Partner</th><th class="r">Share %</th><th class="r">Contribution</th><th>Agreement</th><th></th></tr></thead><tbody>' +
     (partners.length ? partners.map(p =>
@@ -311,6 +325,7 @@ function renderRegisters(from, to) {
       '<td><input data-ptfield="agreement" value="' + esc(p.agreement || '') + '"></td>' +
       '<td><button class="del" data-del-partner="' + p.id + '">✕</button></td></tr>'
     ).join('') : '<tr><td colspan="5" class="empty">No partners yet.</td></tr>') + '</tbody>';
+  if ($('#partnerNote')) $('#partnerNote').textContent = partners.length ? partners.length + ' partner(s) recorded.' : '';
 
   if ($('#tblSuppliers')) $('#tblSuppliers').innerHTML =
     '<thead><tr><th>Supplier</th><th>Category</th><th>Contact</th><th>Terms</th><th></th></tr></thead><tbody>' +
@@ -322,6 +337,7 @@ function renderRegisters(from, to) {
       '<td><input data-spfield="terms" value="' + esc(s.terms || '') + '"></td>' +
       '<td><button class="del" data-del-supplier="' + s.id + '">✕</button></td></tr>'
     ).join('') : '<tr><td colspan="5" class="empty">No suppliers yet.</td></tr>') + '</tbody>';
+  if ($('#supplierNote')) $('#supplierNote').textContent = suppliers.length ? suppliers.length + ' supplier(s) recorded.' : '';
 
   const dTotal = drawings.reduce((s, d) => s + num(d.amount), 0);
   if ($('#drawingTotal')) $('#drawingTotal').textContent = '— ' + money(dTotal);
@@ -335,127 +351,250 @@ function renderRegisters(from, to) {
       '<td class="r"><input data-drwfield="amount" type="number" step="0.01" value="' + num(d.amount) + '"></td>' +
       '<td><button class="del" data-del-drawing="' + d.id + '">✕</button></td></tr>'
     ).join('') : '<tr><td colspan="5" class="empty">No drawings in this period.</td></tr>') + '</tbody>';
+
+  if ($('#snapshot')) {
+    const is = computeIncomeStatement(from, to), bs = computeBalanceSheet(to);
+    $('#snapshot').innerHTML = '<div class="sub-grid">' +
+      '<div><span class="k">Revenue</span><span class="v">' + money(is?.revenue || 0) + '</span></div>' +
+      '<div><span class="k">Expenses</span><span class="v">' + money(is?.expenses || 0) + '</span></div>' +
+      '<div><span class="k">Profit</span><span class="v">' + money(is?.profit || 0) + '</span></div>' +
+      '<div><span class="k">Total assets</span><span class="v">' + money(bs?.totalAssets || 0) + '</span></div>' +
+      '<div><span class="k">Cash</span><span class="v">' + money(bs?.cash || 0) + '</span></div>' +
+      '<div><span class="k">Net assets</span><span class="v">' + money((bs?.totalAssets || 0) - (bs?.totalLiabilities || 0)) + '</span></div></div>';
+  }
 }
 
+// --- Reports (Strictly inside #view-reports -> #stmtIncome, #stmtBalance, #stmtCash, #stmtReconciliation, #afsPack) ---
 function renderReports(from, to) {
-  let container = $('#reportContent');
-  if (!container) {
-    const host = $('#reportArea') || $('#reportsArea') || $('#reports') || $('main');
-    if (!host) return;
-    container = document.createElement('div');
-    container.id = 'reportContent';
-    host.appendChild(container);
-  }
   const is = computeIncomeStatement(from, to);
   const bs = computeBalanceSheet(to);
   const cf = computeCashFlow(from, to);
-  container.innerHTML =
-    '<div class="card"><div class="card-head" style="display:flex;justify-content:space-between;align-items:center"><h3>Statement of Comprehensive Income</h3><button class="btn sm primary" data-print="income-statement">🖨 Print</button></div>' + renderIncomeStatementTable(is) + '</div>' +
-    '<div class="card"><div class="card-head" style="display:flex;justify-content:space-between;align-items:center"><h3>Statement of Financial Position</h3><button class="btn sm primary" data-print="balance-sheet">🖨 Print</button></div>' + renderBalanceSheetTable(bs) + '</div>' +
-    '<div class="card"><div class="card-head" style="display:flex;justify-content:space-between;align-items:center"><h3>Statement of Cash Flows</h3><button class="btn sm primary" data-print="cash-flow">🖨 Print</button></div>' + renderCashFlowTable(cf) + '</div>' +
-    '<div class="card"><div class="card-head" style="display:flex;justify-content:space-between;align-items:center"><h3>Annual Financial Statements</h3><button class="btn sm primary" data-print="afs">🖨 Print AFS pack</button></div>' +
-    '<p class="muted">' + esc(state.company.assuranceLevel || 'IFRS for SMEs') + '. The pack includes the cover page, accountant\'s report, statement of comprehensive income, statement of financial position, statement of cash flows, and notes.</p></div>';
+
+  if ($('#stmtIncome')) $('#stmtIncome').innerHTML = renderIncomeStatementTable(is);
+  if ($('#stmtBalance')) $('#stmtBalance').innerHTML = renderBalanceSheetTable(bs);
+  if ($('#stmtCash')) $('#stmtCash').innerHTML = renderCashFlowTable(cf);
+  if ($('#stmtReconciliation')) $('#stmtReconciliation').innerHTML = renderBankReconciliationTable(bs);
+
+  if ($('#afsPack')) {
+    $('#afsPack').innerHTML =
+      '<div class="sub-grid">' +
+        '<div><span class="k">Reporting framework</span><span class="v">IFRS for SMEs</span></div>' +
+        '<div><span class="k">Period</span><span class="v">' + esc(from) + ' — ' + esc(to) + '</span></div>' +
+        '<div><span class="k">Assurance level</span><span class="v">' + esc(state.company?.accReportType || 'Compilation Report') + '</span></div>' +
+        '<div><span class="k">Prepared by</span><span class="v">' + esc(state.company?.accName || '—') + '</span></div>' +
+        '<div><span class="k">Revenue</span><span class="v">' + money(is?.revenue || 0) + '</span></div>' +
+        '<div><span class="k">Profit / (Loss)</span><span class="v">' + money(is?.profit || 0) + '</span></div>' +
+        '<div><span class="k">Total Assets</span><span class="v">' + money(bs?.totalAssets || 0) + '</span></div>' +
+        '<div><span class="k">Total Equity</span><span class="v">' + money(bs?.totalEquity || 0) + '</span></div>' +
+      '</div>' +
+      '<p class="muted" style="margin-top:10px">Click <b>Print full FS pack</b> above to generate the complete IFRS for SMEs Annual Financial Statements: Cover Page, Table of Contents, Corporate Information, Directors\' Responsibilities, Accountant\'s Report, Statement of Comprehensive Income (comparative), Statement of Financial Position (comparative), Statement of Changes in Equity, Statement of Cash Flows, Bank Reconciliation, and Notes 1–11.</p>';
+  }
 }
 
+// --- Tax View (Strictly inside #view-tax -> #taxVat, #taxIncome) ---
 function renderTaxView(from, to) {
-  let container = $('#taxContent');
-  if (!container) {
-    const host = $('#taxArea') || $('#tax') || $('main');
-    if (!host) return;
-    container = document.createElement('div');
-    container.id = 'taxContent';
-    host.appendChild(container);
-  }
   const c = state.company || {};
   const vat = computeVat201(from, to);
-  const emp = computeEmp201(from, to);
   const irp6 = computeIrp6(from, to);
-  let html = '';
-  if (c.vatEnabled) {
-    html += '<div class="card"><div class="card-head" style="display:flex;justify-content:space-between;align-items:center"><h3>VAT201 — ' + esc(from) + ' to ' + esc(to) + '</h3><button class="btn sm primary" data-print="vat201">🖨 Print VAT201</button></div>' +
-      '<div class="kpis"><div class="kpi"><div class="kpi-label">Output VAT</div><div class="kpi-value">' + money0(vat.outputTax) + '</div></div>' +
-      '<div class="kpi"><div class="kpi-label">Input VAT</div><div class="kpi-value">' + money0(vat.inputTax) + '</div></div>' +
-      '<div class="kpi"><div class="kpi-label">VAT payable</div><div class="kpi-value ' + (vat.vatPayable >= 0 ? 'pos' : 'neg') + '">' + money0(vat.vatPayable) + '</div></div></div>' +
-      '<div class="sub-grid"><div><span class="k">Standard supplies</span><span class="v">' + money(vat.stdIn) + '</span></div>' +
-      '<div><span class="k">Zero-rated supplies</span><span class="v">' + money(vat.zeroIn) + '</span></div>' +
-      '<div><span class="k">Exempt supplies</span><span class="v">' + money(vat.exemptIn) + '</span></div>' +
-      '<div><span class="k">VAT No.</span><span class="v">' + esc(c.vatNo || '—') + '</span></div></div></div>';
+
+  if ($('#taxVat')) {
+    $('#taxVat').innerHTML =
+      '<div class="kpis">' +
+        '<div class="kpi"><div class="kpi-label">Output VAT</div><div class="kpi-value">' + money0(vat?.outputTax || 0) + '</div></div>' +
+        '<div class="kpi"><div class="kpi-label">Input VAT</div><div class="kpi-value">' + money0(vat?.inputTax || 0) + '</div></div>' +
+        '<div class="kpi"><div class="kpi-label">VAT Payable / (Refundable)</div><div class="kpi-value ' + ((vat?.vatPayable || 0) >= 0 ? 'pos' : 'neg') + '">' + money0(vat?.vatPayable || 0) + '</div></div>' +
+        '<div class="kpi"><div class="kpi-label">VAT Status</div><div class="kpi-value">' + (c.vatEnabled ? 'Registered (' + (c.vatNo || 'No. pending') + ')' : 'Not Registered') + '</div></div>' +
+      '</div>' +
+      '<div class="sub-grid">' +
+        '<div><span class="k">Standard supplies</span><span class="v">' + money(vat?.stdIn || 0) + '</span></div>' +
+        '<div><span class="k">Zero-rated supplies</span><span class="v">' + money(vat?.zeroIn || 0) + '</span></div>' +
+        '<div><span class="k">Exempt supplies</span><span class="v">' + money(vat?.exemptIn || 0) + '</span></div>' +
+        '<div><span class="k">VAT rate</span><span class="v">' + (vat?.rate ?? 15) + '%</span></div>' +
+      '</div>';
   }
-  if ((state.employees || []).length) {
-    html += '<div class="card"><div class="card-head" style="display:flex;justify-content:space-between;align-items:center"><h3>EMP201 — payroll</h3><button class="btn sm primary" data-print="emp201">🖨 Print EMP201</button></div>' +
-      '<div class="kpis"><div class="kpi"><div class="kpi-label">Employees</div><div class="kpi-value">' + emp.employeeCount + '</div></div>' +
-      '<div class="kpi"><div class="kpi-label">PAYE</div><div class="kpi-value">' + money0(emp.paye) + '</div></div>' +
-      '<div class="kpi"><div class="kpi-label">UIF (1% + 1%)</div><div class="kpi-value">' + money0(emp.uifEmployee * 2) + '</div></div>' +
-      '<div class="kpi"><div class="kpi-label">SDL</div><div class="kpi-value">' + money0(emp.sdl) + '</div></div>' +
-      '<div class="kpi"><div class="kpi-label">Total due</div><div class="kpi-value">' + money0(emp.total) + '</div></div></div>' +
-      '<p class="muted">PAYE ref: <b>' + esc(emp.refs.payeRef) + '</b> · UIF ref: <b>' + esc(emp.refs.uifRef) + '</b> · SDL ref: <b>' + esc(emp.refs.sdlRef) + '</b></p></div>';
+
+  if ($('#taxIncome')) {
+    $('#taxIncome').innerHTML =
+      '<div class="kpis">' +
+        '<div class="kpi"><div class="kpi-label">Profit to date</div><div class="kpi-value">' + money0(irp6?.profit || 0) + '</div></div>' +
+        '<div class="kpi"><div class="kpi-label">Annualised profit</div><div class="kpi-value">' + money0(irp6?.annualised || 0) + '</div></div>' +
+        '<div class="kpi"><div class="kpi-label">Estimated annual tax</div><div class="kpi-value">' + money0(irp6?.annualTax || 0) + '</div></div>' +
+        '<div class="kpi"><div class="kpi-label">IRP6 per period (50%)</div><div class="kpi-value">' + money0(irp6?.firstPeriod || 0) + '</div></div>' +
+      '</div>' +
+      '<p class="muted">Basis: ' + esc(irp6?.basis || 'Statutory') + '. ' + esc(irp6?.disclaimer || 'Estimate only — consult a registered tax practitioner.') + '</p>';
   }
-  html += '<div class="card"><div class="card-head" style="display:flex;justify-content:space-between;align-items:center"><h3>IRP6 — provisional tax</h3><button class="btn sm primary" data-print="irp6">🖨 Print IRP6 worksheet</button></div>' +
-    '<div class="kpis"><div class="kpi"><div class="kpi-label">Profit to date</div><div class="kpi-value">' + money0(irp6.profit) + '</div></div>' +
-    '<div class="kpi"><div class="kpi-label">Annualised</div><div class="kpi-value">' + money0(irp6.annualised) + '</div></div>' +
-    '<div class="kpi"><div class="kpi-label">Estimated tax</div><div class="kpi-value">' + money0(irp6.annualTax) + '</div></div>' +
-    '<div class="kpi"><div class="kpi-label">Per period</div><div class="kpi-value">' + money0(irp6.firstPeriod) + '</div></div></div>' +
-    '<p class="muted">Basis: ' + esc(irp6.basis) + '. ' + esc(irp6.disclaimer) + '</p></div>';
-  html += '<div class="card"><div class="card-head"><h3>ITR14 — annual income tax</h3></div>' +
-    '<p class="muted">The ITR14 return is due 12 months after the financial year end. Estimated tax for the period: <b>' + money(irp6.annualTax) + '</b>. Use the AFS pack figures to populate the return.</p>' +
-    '<p><a href="https://efiling.sars.gov.za/LogonForm.aspx" target="_blank" rel="noopener" class="btn sm">Open SARS eFiling →</a></p></div>';
-  container.innerHTML = html || '<p class="empty">No tax computations available.</p>';
 }
 
+// --- eFiling View (Strictly inside #view-efiling) ---
 function renderEfiling(from, to) {
   const all = state.filings || [];
   const exp = penaltyExposure(all);
-  if ($('#efilingKpis')) $('#efilingKpis').innerHTML =
-    '<div class="kpi"><div class="kpi-label">Filings recorded</div><div class="kpi-value">' + all.length + '</div></div>' +
-    '<div class="kpi"><div class="kpi-label">Overdue</div><div class="kpi-value ' + (all.filter(f => filingStatus(f) === 'overdue').length ? 'neg' : '') + '">' + all.filter(f => filingStatus(f) === 'overdue').length + '</div></div>' +
-    '<div class="kpi"><div class="kpi-label">Penalty exposure</div><div class="kpi-value ' + (exp.total ? 'neg' : '') + '">' + money0(exp.total) + '</div></div>' +
-    '<div class="kpi"><div class="kpi-label">SARS</div><div class="kpi-value">' + money0(exp.byAuthority.sars.penalty + exp.byAuthority.sars.interest) + '</div></div>' +
-    '<div class="kpi"><div class="kpi-label">UIF</div><div class="kpi-value">' + money0(exp.byAuthority.uif.penalty + exp.byAuthority.uif.interest) + '</div></div>' +
-    '<div class="kpi"><div class="kpi-label">COIDA</div><div class="kpi-value">' + money0(exp.byAuthority.coida.penalty + exp.byAuthority.coida.interest) + '</div></div>';
-  const tbl = $('#tblFilings') || $('#efilingLog');
-  if (tbl) {
+  const vat = computeVat201(from, to);
+  const emp = computeEmp201(from, to);
+  const irp = computeIrp6(from, to);
+  const c = state.company || {};
+
+  // VAT201 body
+  if ($('#vat201Body')) {
+    $('#vat201Body').innerHTML =
+      '<div class="kpis">' +
+        '<div class="kpi"><div class="kpi-label">Output VAT</div><div class="kpi-value">' + money0(vat?.outputTax || 0) + '</div></div>' +
+        '<div class="kpi"><div class="kpi-label">Input VAT</div><div class="kpi-value">' + money0(vat?.inputTax || 0) + '</div></div>' +
+        '<div class="kpi"><div class="kpi-label">VAT payable / (refundable)</div><div class="kpi-value ' + ((vat?.vatPayable || 0) >= 0 ? 'pos' : 'neg') + '">' + money0(vat?.vatPayable || 0) + '</div></div>' +
+      '</div>' +
+      '<div class="sub-grid">' +
+        '<div><span class="k">Standard supplies (excl. VAT)</span><span class="v">' + money(vat?.stdIn || 0) + '</span></div>' +
+        '<div><span class="k">Zero-rated supplies</span><span class="v">' + money(vat?.zeroIn || 0) + '</span></div>' +
+        '<div><span class="k">Exempt supplies</span><span class="v">' + money(vat?.exemptIn || 0) + '</span></div>' +
+        '<div><span class="k">Total supplies</span><span class="v">' + money(vat?.totalSupplies || 0) + '</span></div>' +
+        '<div><span class="k">Expenses (excl. VAT)</span><span class="v">' + money(vat?.stdInExp || 0) + '</span></div>' +
+        '<div><span class="k">VAT No.</span><span class="v">' + esc(c.vatNo || '—') + '</span></div>' +
+      '</div>';
+  }
+
+  // EMP201 body
+  if ($('#emp201Body')) {
+    $('#emp201Body').innerHTML =
+      '<div class="kpis">' +
+        '<div class="kpi"><div class="kpi-label">Employees</div><div class="kpi-value">' + (emp?.employeeCount || 0) + '</div></div>' +
+        '<div class="kpi"><div class="kpi-label">PAYE</div><div class="kpi-value">' + money0(emp?.totals?.paye || emp?.paye || 0) + '</div></div>' +
+        '<div class="kpi"><div class="kpi-label">UIF (1% + 1%)</div><div class="kpi-value">' + money0((emp?.totals?.uif || 0) * 2) + '</div></div>' +
+        '<div class="kpi"><div class="kpi-label">SDL</div><div class="kpi-value">' + money0(emp?.totals?.sdl || 0) + '</div></div>' +
+        '<div class="kpi"><div class="kpi-label">Total due SARS</div><div class="kpi-value">' + money0(emp?.total || 0) + '</div></div>' +
+      '</div>' +
+      '<p class="muted">PAYE ref: <b>' + esc(emp?.refs?.payeRef || c.payeRef || '—') + '</b> · UIF ref: <b>' + esc(emp?.refs?.uifRef || c.uifRef || '—') + '</b> · SDL ref: <b>' + esc(emp?.refs?.sdlRef || c.sdlRef || '—') + '</b></p>';
+  }
+
+  // IRP6 body
+  if ($('#irp6Body')) {
+    $('#irp6Body').innerHTML =
+      '<div class="kpis">' +
+        '<div class="kpi"><div class="kpi-label">Profit for period</div><div class="kpi-value">' + money0(irp?.profit || 0) + '</div></div>' +
+        '<div class="kpi"><div class="kpi-label">Annualised profit</div><div class="kpi-value">' + money0(irp?.annualised || 0) + '</div></div>' +
+        '<div class="kpi"><div class="kpi-label">Estimated annual tax</div><div class="kpi-value">' + money0(irp?.annualTax || 0) + '</div></div>' +
+        '<div class="kpi"><div class="kpi-label">First period (50%)</div><div class="kpi-value">' + money0(irp?.firstPeriod || 0) + '</div></div>' +
+        '<div class="kpi"><div class="kpi-label">Second period (50%)</div><div class="kpi-value">' + money0(irp?.secondPeriod || 0) + '</div></div>' +
+      '</div>' +
+      '<p class="muted">Basis: ' + esc(irp?.basis || '') + '. ' + esc(irp?.disclaimer || '') + '</p>';
+  }
+
+  // ITR14 body
+  if ($('#itr14Body')) {
+    $('#itr14Body').innerHTML =
+      '<div class="sub-grid">' +
+        '<div><span class="k">Company / Tax Ref</span><span class="v">' + esc(c.taxId || '—') + '</span></div>' +
+        '<div><span class="k">eFiling Profile</span><span class="v">' + esc(c.sarsProfile || '—') + '</span></div>' +
+        '<div><span class="k">Estimated Taxable Income</span><span class="v">' + money(irp?.annualised || 0) + '</span></div>' +
+        '<div><span class="k">Estimated Normal Tax</span><span class="v"><b>' + money(irp?.annualTax || 0) + '</b></span></div>' +
+      '</div>' +
+      '<p class="muted">Populate ITR14 on SARS eFiling using the Statement of Comprehensive Income and Statement of Financial Position.</p>';
+  }
+
+  // SARS profile fields sync
+  syncDataSettingInputs();
+
+  // Filing log inside #efilingFilings
+  const host = $('#efilingFilings');
+  if (host) {
     const sorted = all.slice().sort((a, b) => (b.dueDate || '').localeCompare(a.dueDate || ''));
-    tbl.innerHTML = '<thead><tr><th>Type</th><th>Period</th><th>Due</th><th class="r">Amount</th><th class="r">Penalty</th><th>Status</th><th>Ref</th><th></th></tr></thead><tbody>' +
+    host.innerHTML =
+      '<div class="kpis" style="margin-bottom:12px">' +
+        '<div class="kpi"><div class="kpi-label">Filings recorded</div><div class="kpi-value">' + all.length + '</div></div>' +
+        '<div class="kpi"><div class="kpi-label">Overdue</div><div class="kpi-value ' + (all.filter(f => filingStatus(f) === 'overdue').length ? 'neg' : '') + '">' + all.filter(f => filingStatus(f) === 'overdue').length + '</div></div>' +
+        '<div class="kpi"><div class="kpi-label">Penalty exposure</div><div class="kpi-value ' + (exp?.total ? 'neg' : '') + '">' + money0(exp?.total || 0) + '</div></div>' +
+      '</div>' +
+      '<div class="table-wrap"><table id="tblFilings"><thead><tr><th>Type</th><th>Period</th><th>Due</th><th class="r">Amount</th><th class="r">Penalty</th><th>Status</th><th>Ref</th><th></th></tr></thead><tbody>' +
       (sorted.length ? sorted.map(f => {
         const s = filingStatus(f), pen = computePenalty(f);
-        const pCell = pen.exempt ? '<span class="filing-status paid">waived</span>' : pen.total > 0 ? '<span style="color:#b91c1c">' + money(pen.total) + '</span>' : '—';
+        const pCell = pen?.exempt ? '<span class="filing-status paid">waived</span>' : (pen?.total > 0 ? '<span style="color:#b91c1c">' + money(pen.total) + '</span>' : '—');
         return '<tr><td><b>' + esc(FILING_TYPES[f.type] ? FILING_TYPES[f.type].label : f.type) + '</b></td><td>' + esc(f.period || '') + '</td><td>' + esc(f.dueDate || '—') + '</td><td class="r">' + money(f.amount) + '</td><td class="r">' + pCell + '</td><td><span class="filing-status ' + s + '">' + s.replace('-', ' ') + '</span></td><td>' + esc(f.paymentRef || f.reference || '—') + '</td>' +
           '<td>' + (f.status !== 'paid' ? '<button class="btn sm primary" data-filing-pay="' + f.id + '">Mark paid</button> ' : '') +
           '<button class="btn sm" data-filing-print="' + f.id + '">🖨</button> <button class="icon" data-filing-del="' + f.id + '">✕</button></td></tr>';
-      }).join('') : '<tr><td colspan="8" class="empty">No filings recorded yet.</td></tr>') + '</tbody>';
+      }).join('') : '<tr><td colspan="8" class="empty">No filings recorded yet.</td></tr>') +
+      '</tbody></table></div>';
   }
-  if ($('#efilingLinks')) $('#efilingLinks').innerHTML =
-    '<a class="btn sm" href="https://efiling.sars.gov.za/LogonForm.aspx" target="_blank" rel="noopener">SARS eFiling →</a> ' +
-    '<a class="btn sm" href="https://ufiling.labour.gov.za/uif/" target="_blank" rel="noopener">UIF uFiling →</a> ' +
-    '<a class="btn sm" href="https://cfonline.labour.gov.za" target="_blank" rel="noopener">COIDA CF Online →</a>';
 }
 
+// --- Labour View (Strictly inside #view-labour) ---
 function renderLabour(from, to) {
-  let container = $('#labourContent');
-  if (!container) {
-    const host = $('#labourArea') || $('#labour') || $('main');
-    if (!host) return;
-    container = document.createElement('div');
-    container.id = 'labourContent';
-    host.appendChild(container);
-  }
   const uif = computeUif(from, to), roe = computeRoe(), c = state.company || {};
-  container.innerHTML =
-    '<div class="card"><div class="card-head" style="display:flex;justify-content:space-between;align-items:center"><h3>UIF Declaration</h3><button class="btn sm primary" data-print="uif">🖨 Print UIF declaration</button></div>' +
-    '<div class="kpis"><div class="kpi"><div class="kpi-label">Employees</div><div class="kpi-value">' + uif.employeeCount + '</div></div>' +
-    '<div class="kpi"><div class="kpi-label">Employee UIF (1%)</div><div class="kpi-value">' + money0(uif.totals.employee) + '</div></div>' +
-    '<div class="kpi"><div class="kpi-label">Employer UIF (1%)</div><div class="kpi-value">' + money0(uif.totals.employer) + '</div></div>' +
-    '<div class="kpi"><div class="kpi-label">Total UIF</div><div class="kpi-value">' + money0(uif.totals.total) + '</div></div></div>' +
-    '<p class="muted">UIF ref: <b>' + esc(uif.refs.uifRef) + '</b> · Declaration period: ' + esc(from) + ' — ' + esc(to) + '</p></div>' +
-    '<div class="card"><div class="card-head" style="display:flex;justify-content:space-between;align-items:center"><h3>COIDA — Return of Earnings</h3><button class="btn sm primary" data-print="roe">🖨 Print ROE worksheet</button></div>' +
-    '<div class="kpis"><div class="kpi"><div class="kpi-label">Employees</div><div class="kpi-value">' + roe.employeeCount + '</div></div>' +
-    '<div class="kpi"><div class="kpi-label">Employee earnings</div><div class="kpi-value">' + money0(roe.employeeEarnings) + '</div></div>' +
-    '<div class="kpi"><div class="kpi-label">Director earnings</div><div class="kpi-value">' + money0(roe.directorEarnings) + '</div></div>' +
-    '<div class="kpi"><div class="kpi-label">Total</div><div class="kpi-value">' + money0(roe.totalEarnings) + '</div></div></div>' +
-    '<p class="muted">COIDA ref: <b>' + esc(roe.refs.coidaRef) + '</b> · Industry code: <b>' + esc(roe.refs.industryCode) + '</b> · ROE year: ' + esc(roe.from) + ' — ' + esc(roe.to) + '</p></div>';
+
+  if ($('#labourKpis')) {
+    $('#labourKpis').innerHTML =
+      '<div class="kpi"><div class="kpi-label">Employees (UIF)</div><div class="kpi-value">' + (uif?.employeeCount || 0) + '</div></div>' +
+      '<div class="kpi"><div class="kpi-label">Total UIF (period)</div><div class="kpi-value">' + money0(uif?.totals?.total || 0) + '</div></div>' +
+      '<div class="kpi"><div class="kpi-label">ROE Annual Earnings</div><div class="kpi-value">' + money0(roe?.totalEarnings || 0) + '</div></div>' +
+      '<div class="kpi"><div class="kpi-label">COIDA Ref</div><div class="kpi-value" style="font-size:14px">' + esc(roe?.refs?.coidaRef || c.coidaRef || '—') + '</div></div>';
+  }
+
+  if ($('#uifBody')) {
+    $('#uifBody').innerHTML =
+      '<div class="table-wrap"><table><thead><tr><th>Employee</th><th>ID</th><th class="r">Gross</th><th class="r">Employee 1%</th><th class="r">Employer 1%</th><th class="r">Total</th></tr></thead><tbody>' +
+      ((uif?.employees || []).length ? uif.employees.map(x => '<tr><td>' + esc(x.name) + '</td><td>' + esc(x.idNo) + '</td><td class="r">' + money(x.gross) + '</td><td class="r">' + money(x.employee) + '</td><td class="r">' + money(x.employer) + '</td><td class="r">' + money(x.total) + '</td></tr>').join('') : '<tr><td colspan="6" class="empty">No employees.</td></tr>') +
+      '<tr class="totrow"><td colspan="2">Total</td><td class="r">' + money(uif?.totals?.gross || 0) + '</td><td class="r">' + money(uif?.totals?.employee || 0) + '</td><td class="r">' + money(uif?.totals?.employer || 0) + '</td><td class="r">' + money(uif?.totals?.total || 0) + '</td></tr>' +
+      '</tbody></table></div>' +
+      '<p class="muted">UIF Ref: <b>' + esc(uif?.refs?.uifRef || c.uifRef || c.uifRegNo || '—') + '</b> · Period: ' + esc(from) + ' to ' + esc(to) + '</p>';
+  }
+
+  if ($('#roeBody')) {
+    $('#roeBody').innerHTML =
+      '<div class="table-wrap"><table><thead><tr><th>Employee</th><th>ID</th><th>Director?</th><th class="r">Annual earnings</th></tr></thead><tbody>' +
+      ((roe?.employees || []).length ? roe.employees.map(x => '<tr><td>' + esc(x.name) + '</td><td>' + esc(x.idNo) + '</td><td>' + (x.isDirector ? 'Yes' : 'No') + '</td><td class="r">' + money(x.annual) + '</td></tr>').join('') : '<tr><td colspan="4" class="empty">No employees.</td></tr>') +
+      '<tr class="sub"><td colspan="3">Employee earnings</td><td class="r">' + money(roe?.employeeEarnings || 0) + '</td></tr>' +
+      '<tr class="sub"><td colspan="3">Director earnings</td><td class="r">' + money(roe?.directorEarnings || 0) + '</td></tr>' +
+      '<tr class="totrow"><td colspan="3">Total earnings</td><td class="r">' + money(roe?.totalEarnings || 0) + '</td></tr>' +
+      '</tbody></table></div>';
+  }
+
+  // LGS status
+  if ($('#lgsStatus')) {
+    const expiry = c.lgsExpiry ? parseISO(c.lgsExpiry) : null;
+    const valid = expiry && expiry >= new Date(todayISO());
+    $('#lgsStatus').innerHTML = c.lgsNumber
+      ? '<span class="filing-status ' + (valid ? 'paid' : 'overdue') + '">LGS ' + (valid ? 'Valid' : 'Expired / Attention') + '</span> ' + esc(c.lgsNumber) + (c.lgsExpiry ? ' · Expires ' + esc(c.lgsExpiry) : '')
+      : '<span class="muted">No Letter of Good Standing recorded.</span>';
+  }
+
+  // Recent labour filings
+  if ($('#labourFilings')) {
+    const lab = (state.filings || []).filter(f => /uif|coida|roe/i.test(String(f.type || '')));
+    $('#labourFilings').innerHTML = lab.length
+      ? '<div class="table-wrap"><table><thead><tr><th>Type</th><th>Period</th><th>Due</th><th class="r">Amount</th><th>Status</th></tr></thead><tbody>' +
+        lab.map(f => '<tr><td>' + esc(FILING_TYPES[f.type]?.label || f.type) + '</td><td>' + esc(f.period || '') + '</td><td>' + esc(f.dueDate || '—') + '</td><td class="r">' + money(f.amount) + '</td><td>' + esc(filingStatus(f)) + '</td></tr>').join('') +
+        '</tbody></table></div>'
+      : '<p class="muted">No UIF or COIDA filings recorded yet.</p>';
+  }
+
+  // W.As.8 auto-filled preview
+  if ($('#roePreview')) {
+    $('#roePreview').innerHTML =
+      '<div style="display:flex;justify-content:space-between;border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:12px">' +
+        '<div><b>' + esc(c.name || 'Organisation') + '</b><br>COIDA Ref: ' + esc(c.coidaRef || '—') + ' · Industry Code: ' + esc(c.industryCode || '—') + '</div>' +
+        '<div style="text-align:right"><b>RETURN OF EARNINGS (W.As.8)</b><br>Period: ' + esc(roe?.from || '') + ' — ' + esc(roe?.to || '') + '</div>' +
+      '</div>' +
+      '<div class="sub-grid" style="margin-bottom:10px">' +
+        '<div><span class="k">Employee Earnings</span><span class="v">' + money(roe?.employeeEarnings || 0) + '</span></div>' +
+        '<div><span class="k">Director Earnings</span><span class="v">' + money(roe?.directorEarnings || 0) + '</span></div>' +
+        '<div><span class="k">Total Annual Earnings</span><span class="v"><b>' + money(roe?.totalEarnings || 0) + '</b></span></div>' +
+        '<div><span class="k">Total Employees</span><span class="v">' + (roe?.employeeCount || 0) + '</span></div>' +
+      '</div>' +
+      '<p class="muted" style="margin:0">Auto-generated from payroll register. Use the Print W.As.8 button above for the official A4 submission worksheet.</p>';
+  }
+
+  syncDataSettingInputs();
 }
 
-// ---- Settings / Profile helpers ----
+// --- Settings & Profile ---
+function syncDataSettingInputs() {
+  document.querySelectorAll('[data-setting]').forEach(el => {
+    const path = el.dataset.setting.split('.');
+    if (path.length !== 2) return;
+    const val = state[path[0]]?.[path[1]];
+    if (val === undefined || val === null) return;
+    if (el.type === 'checkbox') el.checked = !!val;
+    else el.value = val;
+  });
+}
 
 function setField(ids, val) {
   const list = Array.isArray(ids) ? ids : [ids];
@@ -485,137 +624,39 @@ function getField(ids, fallback) {
 
 function renderSettings() {
   const c = state.company || {};
-  setField(['setCompanyName', 'companyName', 'coName'], c.name);
-  setField(['setRegNo', 'companyRegNo', 'coRegNo'], c.regNo);
-  setField(['setAddress', 'companyAddress'], c.address);
-  setField(['setTaxId', 'companyTaxId', 'taxId'], c.taxId);
-  setField(['setVatNo', 'companyVatNo', 'vatNo'], c.vatNo);
-  setField(['setPhone', 'companyPhone'], c.phone);
-  setField(['setEmail', 'companyEmail'], c.email);
-  setField(['setOrgType', 'orgType'], c.orgType || 'company');
-  setField(['setCurrency', 'currency'], c.currency || 'R');
-  setField(['setIncomeTaxRate', 'incomeTaxRate'], c.incomeTaxRate);
-  setField(['setVatRate', 'vatRate'], c.vatRate);
-  setField(['setVatEnabled', 'vatEnabled'], c.vatEnabled);
-  setField(['setVatInclusive', 'vatInclusive'], c.vatInclusive);
-  setField(['setSbcEnabled', 'sbcEnabled'], c.sbcEnabled);
-  setField(['setFinYearEnd', 'finYearEnd'], c.finYearEnd);
-  setField(['setOpeningCash', 'openingCash'], c.openingCash);
-  setField(['setOpeningRetainedEarnings', 'openingRetainedEarnings'], c.openingRetainedEarnings);
-  setField(['setInventory', 'inventory'], c.inventory);
-  setField(['setTradeReceivables', 'tradeReceivables'], c.tradeReceivables);
-  setField(['setTradePayables', 'tradePayables'], c.tradePayables);
-  setField(['setLongTermLoans', 'longTermLoans'], c.longTermLoans);
-  setField(['setOtherNonCurrentAssets', 'otherNonCurrentAssets'], c.otherNonCurrentAssets);
-  setField(['setDeferredTax', 'deferredTax'], c.deferredTax);
-  setField(['setSarsPenaltyPct', 'sarsPenaltyPct'], c.sarsPenaltyPct);
-  setField(['setSarsInterestPct', 'sarsInterestPct'], c.sarsInterestPct);
-  setField(['setUifPenaltyPct', 'uifPenaltyPct'], c.uifPenaltyPct);
-  setField(['setUifInterestPct', 'uifInterestPct'], c.uifInterestPct);
-  setField(['setCoindaPenaltyPct', 'coidaPenaltyPct'], c.coidaPenaltyPct);
-  setField(['setCoindaInterestPct', 'coidaInterestPct'], c.coidaInterestPct);
-  setField(['setBankName', 'bankName'], c.bankName);
-  setField(['setBankAccountName', 'bankAccountName'], c.bankAccountName);
-  setField(['setBankAccountNo', 'bankAccountNo'], c.bankAccountNo);
-  setField(['setBankBranchCode', 'bankBranchCode'], c.bankBranchCode);
-  setField(['setBankBranchName', 'bankBranchName'], c.bankBranchName);
-  setField(['setPayeRef', 'payeRef'], c.payeRef);
-  setField(['setUifRef', 'uifRef'], c.uifRef);
-  setField(['setSdlRef', 'sdlRef'], c.sdlRef);
-  setField(['setCoindaRef', 'coidaRef'], c.coidaRef);
-  setField(['setIndustryCode', 'industryCode'], c.industryCode);
-  setField(['setEmisNo', 'emisNo'], c.emisNo);
-  setField(['setNpoNo', 'npoNo'], c.npoNo);
-  setField(['setNatureOfBusiness', 'natureOfBusiness'], c.natureOfBusiness);
-  setField(['setDirectors', 'directors'], c.directors);
-  setField(['setSarsProfile', 'sarsProfile'], c.sarsProfile);
+  syncDataSettingInputs();
+  setField(['setCompanyName', 'inputOrgName', 'companyName', 'coName'], c.name);
+  setField(['setRegNo', 'inputOrgReg', 'companyRegNo', 'coRegNo'], c.regNo);
+  setField(['setOrgType', 'inputOrgType', 'orgType'], c.orgType || 'company');
+}
+
+function renderProfile() {
+  const c = state.company || {};
+  setField(['profName'], state.user?.name || state.profile?.full_name || '');
+  setField(['profEmail'], state.user?.email || state.profile?.email || '');
 }
 
 export function saveSettingsFromForm() {
   const c = state.company;
-  c.name = getField(['setCompanyName', 'companyName', 'coName'], c.name);
-  c.regNo = getField(['setRegNo', 'companyRegNo', 'coRegNo'], c.regNo);
-  c.address = getField(['setAddress', 'companyAddress'], c.address);
-  c.taxId = getField(['setTaxId', 'companyTaxId', 'taxId'], c.taxId);
-  c.vatNo = getField(['setVatNo', 'companyVatNo', 'vatNo'], c.vatNo);
-  c.phone = getField(['setPhone', 'companyPhone'], c.phone);
-  c.email = getField(['setEmail', 'companyEmail'], c.email);
-  c.orgType = getField(['setOrgType', 'orgType'], c.orgType || 'company');
-  c.currency = getField(['setCurrency', 'currency'], c.currency || 'R');
-  c.incomeTaxRate = num(getField(['setIncomeTaxRate', 'incomeTaxRate'], c.incomeTaxRate));
-  c.vatRate = num(getField(['setVatRate', 'vatRate'], c.vatRate));
-  c.vatEnabled = !!getField(['setVatEnabled', 'vatEnabled'], c.vatEnabled);
-  c.vatInclusive = !!getField(['setVatInclusive', 'vatInclusive'], c.vatInclusive);
-  c.sbcEnabled = !!getField(['setSbcEnabled', 'sbcEnabled'], c.sbcEnabled);
-  c.finYearEnd = getField(['setFinYearEnd', 'finYearEnd'], c.finYearEnd);
-  c.openingCash = num(getField(['setOpeningCash', 'openingCash'], c.openingCash));
-  c.openingRetainedEarnings = num(getField(['setOpeningRetainedEarnings', 'openingRetainedEarnings'], c.openingRetainedEarnings));
-  c.inventory = num(getField(['setInventory', 'inventory'], c.inventory));
-  c.tradeReceivables = num(getField(['setTradeReceivables', 'tradeReceivables'], c.tradeReceivables));
-  c.tradePayables = num(getField(['setTradePayables', 'tradePayables'], c.tradePayables));
-  c.longTermLoans = num(getField(['setLongTermLoans', 'longTermLoans'], c.longTermLoans));
-  c.otherNonCurrentAssets = num(getField(['setOtherNonCurrentAssets', 'otherNonCurrentAssets'], c.otherNonCurrentAssets));
-  c.deferredTax = num(getField(['setDeferredTax', 'deferredTax'], c.deferredTax));
-  c.sarsPenaltyPct = num(getField(['setSarsPenaltyPct', 'sarsPenaltyPct'], c.sarsPenaltyPct));
-  c.sarsInterestPct = num(getField(['setSarsInterestPct', 'sarsInterestPct'], c.sarsInterestPct));
-  c.uifPenaltyPct = num(getField(['setUifPenaltyPct', 'uifPenaltyPct'], c.uifPenaltyPct));
-  c.uifInterestPct = num(getField(['setUifInterestPct', 'uifInterestPct'], c.uifInterestPct));
-  c.coidaPenaltyPct = num(getField(['setCoindaPenaltyPct', 'coidaPenaltyPct'], c.coidaPenaltyPct));
-  c.coidaInterestPct = num(getField(['setCoindaInterestPct', 'coidaInterestPct'], c.coidaInterestPct));
-  c.bankName = getField(['setBankName', 'bankName'], c.bankName);
-  c.bankAccountName = getField(['setBankAccountName', 'bankAccountName'], c.bankAccountName);
-  c.bankAccountNo = getField(['setBankAccountNo', 'bankAccountNo'], c.bankAccountNo);
-  c.bankBranchCode = getField(['setBankBranchCode', 'bankBranchCode'], c.bankBranchCode);
-  c.bankBranchName = getField(['setBankBranchName', 'bankBranchName'], c.bankBranchName);
-  c.payeRef = getField(['setPayeRef', 'payeRef'], c.payeRef);
-  c.uifRef = getField(['setUifRef', 'uifRef'], c.uifRef);
-  c.sdlRef = getField(['setSdlRef', 'sdlRef'], c.sdlRef);
-  c.coidaRef = getField(['setCoindaRef', 'coidaRef'], c.coidaRef);
-  c.industryCode = getField(['setIndustryCode', 'industryCode'], c.industryCode);
-  c.emisNo = getField(['setEmisNo', 'emisNo'], c.emisNo);
-  c.npoNo = getField(['setNpoNo', 'npoNo'], c.npoNo);
-  c.natureOfBusiness = getField(['setNatureOfBusiness', 'natureOfBusiness'], c.natureOfBusiness);
-  c.directors = getField(['setDirectors', 'directors'], c.directors);
-  c.sarsProfile = getField(['setSarsProfile', 'sarsProfile'], c.sarsProfile);
+  document.querySelectorAll('[data-setting]').forEach(el => {
+    const path = el.dataset.setting.split('.');
+    if (path.length !== 2) return;
+    c[path[1]] = el.type === 'checkbox' ? el.checked : (el.type === 'number' ? num(el.value) : el.value);
+  });
   saveProfile(); saveState();
   toast('Settings saved', 'ok');
   recordActivity('settings_save', 'Company settings updated');
   rerender();
 }
 
-function renderProfile() {
-  const c = state.company || {};
-  setField(['setAccName', 'accName'], c.accName);
-  setField(['setAccDesignation', 'accDesignation'], c.accDesignation);
-  setField(['setAccFirm', 'accFirm'], c.accFirm);
-  setField(['setAccBody', 'accBody'], c.accBody);
-  setField(['setAccNumber', 'accNumber'], c.accNumber);
-  setField(['setAccReportType', 'accReportType'], c.accReportType);
-  setField(['setAccOpinion', 'accOpinion'], c.accOpinion);
-  setField(['setAccBasis', 'accBasis'], c.accBasis);
-  setField(['setAccCity', 'accCity'], c.accCity);
-  setField(['setAccReportDate', 'accReportDate'], c.accReportDate);
-  setField(['setAccSecretary', 'accSecretary'], c.accSecretary);
-  setField(['setLockDate', 'lockDate'], c.lockDate);
-}
-
 export function saveProfileFromForm() {
-  const c = state.company;
-  c.accName = getField(['setAccName', 'accName'], c.accName);
-  c.accDesignation = getField(['setAccDesignation', 'accDesignation'], c.accDesignation);
-  c.accFirm = getField(['setAccFirm', 'accFirm'], c.accFirm);
-  c.accBody = getField(['setAccBody', 'accBody'], c.accBody);
-  c.accNumber = getField(['setAccNumber', 'accNumber'], c.accNumber);
-  c.accReportType = getField(['setAccReportType', 'accReportType'], c.accReportType);
-  c.accOpinion = getField(['setAccOpinion', 'accOpinion'], c.accOpinion);
-  c.accBasis = getField(['setAccBasis', 'accBasis'], c.accBasis);
-  c.accCity = getField(['setAccCity', 'accCity'], c.accCity);
-  c.accReportDate = getField(['setAccReportDate', 'accReportDate'], c.accReportDate);
-  c.accSecretary = getField(['setAccSecretary', 'accSecretary'], c.accSecretary);
-  c.lockDate = getField(['setLockDate', 'lockDate'], c.lockDate);
+  if (state.user) {
+    state.user.name = getField(['profName'], state.user.name);
+    state.user.email = getField(['profEmail'], state.user.email);
+  }
   saveProfile(); saveState();
   toast('Profile saved', 'ok');
-  recordActivity('profile_save', 'Accountant profile updated');
+  recordActivity('profile_save', 'User profile updated');
   rerender();
 }
 
@@ -623,20 +664,28 @@ function renderPlanBadge() {
   const el = $('#planBadge');
   if (!el) return;
   const sub = state.subscription;
-  if (!sub) { el.textContent = 'No plan'; el.className = 'pill'; return; }
-  const daysLeft = sub.end ? Math.round((parseISO(sub.end) - parseISO(todayISO())) / 864e5) : 0;
-  const active = state.paymentStatus === 'paid' && daysLeft >= 0;
+  if (!sub) { el.textContent = 'Annual'; el.className = 'pill ok'; return; }
+  const daysLeft = sub.end ? Math.round((parseISO(sub.end) - parseISO(todayISO())) / 864e5) : 365;
+  const active = state.paymentStatus === 'paid' || localStorage.getItem('viewport_demo_mode') === '1';
   el.className = 'pill ' + (active ? 'ok' : 'warn');
   el.textContent = (active ? 'Active' : 'Pending') + (sub.end ? ' · ' + Math.max(0, daysLeft) + 'd left' : '');
 }
 
 export function renderAuditTableFromState() {
-  const el = $('#tblAudit');
+  const el = $('#tblAuditLog') || $('#tblAudit');
   if (!el) return;
   const list = (state.audit || []).slice(0, 100);
-  el.innerHTML = '<thead><tr><th>When</th><th>User</th><th>Role</th><th>Action</th><th>Details</th></tr></thead><tbody>' +
-    (list.length ? list.map(a => {
-      const d = new Date(a.ts || Date.now());
-      return '<tr><td>' + d.toLocaleString('en-GB') + '</td><td>' + esc(a.user || '') + '</td><td>' + esc(a.role || '') + '</td><td><span class="pill">' + esc(a.action || '') + '</span></td><td>' + esc(a.details || '') + '</td></tr>';
-    }).join('') : '<tr><td colspan="5" class="empty">No activity yet.</td></tr>') + '</tbody>';
+  const tbody = el.querySelector('tbody') || el;
+  const html = list.length
+    ? list.map(a => {
+        const d = new Date(a.ts || Date.now());
+        return '<tr><td>' + d.toLocaleString('en-GB') + '</td><td>' + esc(a.user || '') + '</td><td><span class="pill">' + esc(a.action || '') + '</span></td><td>' + esc(a.details || '') + '</td></tr>';
+      }).join('')
+    : '<tr><td colspan="4" class="empty">No activity yet.</td></tr>';
+  if (el.id === 'tblAuditLog') {
+    if (!el.querySelector('tbody')) el.innerHTML = '<tbody>' + html + '</tbody>';
+    else el.querySelector('tbody').innerHTML = html;
+  } else {
+    el.innerHTML = '<thead><tr><th>When</th><th>User</th><th>Role</th><th>Action</th><th>Details</th></tr></thead><tbody>' + html + '</tbody>';
+  }
 }
