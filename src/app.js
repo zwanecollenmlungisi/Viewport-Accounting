@@ -284,7 +284,6 @@ async function saveRemoteData() {
       .from('financial_data')
       .upsert(fullPayload, { onConflict: 'user_id' });
 
-    // Fallback if the table only has the JSONB `data` column
     if (error && (error.code === 'PGRST204' || /column/i.test(error.message || ''))) {
       const retry = await supabaseClient
         .from('financial_data')
@@ -332,7 +331,6 @@ function updateUserChip() {
   if (elName) elName.textContent = name;
   if (elAvatar) elAvatar.textContent = name.trim().split(/\s+/).map(p => p[0]).join('').slice(0, 2).toUpperCase() || 'U';
 
-  // Keep Profile tab inputs in sync
   const profName = document.getElementById('profName');
   const profEmail = document.getElementById('profEmail');
   if (profName) profName.value = state.user?.name || '';
@@ -353,7 +351,6 @@ async function handleAuthChange(event, session) {
       email: u.email,
       name: u.user_metadata?.full_name || u.user_metadata?.name || u.email
     };
-    // Ensure persistence.js has the active user ID
     if (!state.ownerId || state.ownerId === 'local') {
       state.ownerId = u.id;
     }
@@ -989,7 +986,7 @@ function bindAppControls() {
     salvage: num(fd.get('salvage')) || 0
   }), 'add_asset');
 
-  // Team Invitation form — saves invite AND sends email via Google Apps Script
+  // Team Invitation form — saves invite AND sends complete email via Google Apps Script
   const inviteForm = document.getElementById('formInvite');
   inviteForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1016,10 +1013,32 @@ function bindAppControls() {
     saveRemoteData();
 
     const roleLabel = (configMod.ROLE_LABELS && configMod.ROLE_LABELS[role]) || role;
+    const orgName = state.company?.name || 'Viewport Accounting Tool';
+    const inviterName = state.user?.name || state.user?.email || 'Team Admin';
+    const inviteUrl = configMod.APP_URL || window.location.href;
+
     logActivity('invite_sent', `Invitation sent to ${email} (${roleLabel})`);
 
     refreshUI();
     inviteForm.reset();
+
+    // Build complete subject/body/htmlBody so the email is never blank
+    const subject = `Invitation to join ${orgName}`;
+    const body =
+      `Hello,\n\n` +
+      `${inviterName} has invited you to join ${orgName} as ${roleLabel}.\n\n` +
+      (note ? `Personal note:\n${note}\n\n` : '') +
+      (inviteUrl ? `Open workspace: ${inviteUrl}\n\n` : '') +
+      `If you were not expecting this invitation, you can ignore this email.`;
+
+    const htmlBody =
+      `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;padding:20px;color:#0f172a;">` +
+        `<h2 style="color:#0f172a;margin-top:0;">You have been invited to ${orgName}</h2>` +
+        `<p><strong>${inviterName}</strong> has invited you as <strong>${roleLabel}</strong>.</p>` +
+        (note ? `<p style="background:#f8fafc;border-left:4px solid #16a34a;padding:12px;margin:16px 0;">${note}</p>` : '') +
+        (inviteUrl ? `<p><a href="${inviteUrl}" style="display:inline-block;background:#16a34a;color:#ffffff;padding:10px 18px;text-decoration:none;border-radius:6px;">Open Workspace</a></p>` : '') +
+        `<p style="color:#64748b;font-size:12px;margin-top:24px;">If you were not expecting this invitation, you can safely ignore this email.</p>` +
+      `</div>`;
 
     // Send invitation email via Google Apps Script endpoint
     try {
@@ -1027,12 +1046,21 @@ function bindAppControls() {
         action: 'invite',
         to: email,
         email: email,
+        recipient: email,
+        subject: subject,
+        body: body,
+        text: body,
+        htmlBody: htmlBody,
+        html: htmlBody,
         role: role,
         roleLabel: roleLabel,
         note: note,
-        inviterName: state.user?.name || state.user?.email || 'Team Admin',
-        orgName: state.company?.name || 'Viewport Accounting Tool',
-        inviteUrl: configMod.APP_URL || window.location.href
+        inviterName: inviterName,
+        inviter: inviterName,
+        orgName: orgName,
+        companyName: orgName,
+        inviteUrl: inviteUrl,
+        appUrl: inviteUrl
       };
 
       const endpoint = configMod.INVITE_MAIL_ENDPOINT;
