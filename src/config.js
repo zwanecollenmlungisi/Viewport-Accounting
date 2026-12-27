@@ -4,10 +4,20 @@
 
 export const SUPABASE_URL = 'https://maqcalckhcancgbwqzhh.supabase.co';
 export const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1hcWNhbGNraGNhbmNnYndxemhoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTMxOTUzNzEsImV4cCI6MjEwODc3MTM3MX0.UhmmB3QOf4BS-SZ3hskA9cZtkkEQQsT7p9Kr1wowWAA';
+
 export const PLAN_PRICE = 4850;
+export const PLAN_MONTHS = 12;
 export const REMEMBER_KEY = 'sbz-remember';
 export const NB = '\u00A0';
+
 export const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+// Yoco payment configuration
+export const YOCO_PAYMENT_LINK = 'https://pay.yoco.com/your-payment-link';
+
+// Optional endpoint to verify a payment reference or receive webhook.
+// Leave blank if you use the Supabase Edge Function webhook (recommended).
+export const PAYMENT_VERIFY_ENDPOINT = '';
 
 export const INVITE_MAIL_ENDPOINT = 'https://script.google.com/macros/s/AKfycbwMtKCdlYLyQWoZ416BYoc6eVRxCLSqFtMLcxEvyimDbPxoFMGAUsKiVmmzYFyMDOfndw/exec';
 export const APP_URL = window.location.origin + window.location.pathname.replace(/[^/]*$/, '');
