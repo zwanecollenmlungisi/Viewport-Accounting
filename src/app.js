@@ -168,21 +168,34 @@ async function loadRemoteData(userId) {
 }
 
 async function saveRemoteData() {
-  if (!supabaseClient) return;
+  if (!supabaseClient) { console.warn('[save] no supabase client'); return; }
   const uid = currentUserId();
-  if (!uid) return;
+  if (!uid) { console.warn('[save] no user — demo mode?'); return; }
+  
   try {
-    await supabaseClient.from('financial_data').upsert({
+    const { error } = await supabaseClient.from('financial_data').upsert({
       user_id: uid,
       data: {
         company: state.company, incomes: state.incomes, expenses: state.expenses,
         invoices: state.invoices, quotes: state.quotes, bills: state.bills,
         products: state.products, employees: state.employees, assets: state.assets,
-        partners: state.partners, suppliers: state.suppliers, drawings: state.drawings, filings: state.filings
+        partners: state.partners, suppliers: state.suppliers, drawings: state.drawings,
+        filings: state.filings
       },
       updated_at: new Date().toISOString()
     }, { onConflict: 'user_id' });
-  } catch (err) { console.warn('[saveRemoteData]', err); }
+    
+    if (error) {
+      console.error('[save] failed:', error);
+      // Display the error to the user
+      notify('Cloud save failed: ' + error.message, 'warn'); 
+    } else {
+      console.log('[save] successful'); // Optional: confirm success
+    }
+  } catch (err) { 
+    console.error('[save] failed:', err); 
+    notify('Cloud save failed: ' + err.message, 'warn');
+  }
 }
 
 // 6. Auth
