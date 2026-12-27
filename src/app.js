@@ -89,15 +89,25 @@ function showPaymentScreen() {
 function notify(msg, type = 'ok') {
   try { if (typeof toast === 'function') toast(msg, type); else console.log('[notify]', msg); } catch (_) {}
 }
+
 function logActivity(action, details) {
-  try { if (typeof persistenceMod.recordActivity === 'function') persistenceMod.recordActivity(action, details); } catch (_) {}
+  try {
+    if (typeof persistenceMod.recordActivity === 'function') {
+      persistenceMod.recordActivity(action, details);
+    }
+  } catch (e) {
+    console.warn('[logActivity]', e);
+  }
 }
+
 function persistState() {
   try { if (typeof persistenceMod.saveState === 'function') persistenceMod.saveState(); } catch (e) {}
 }
+
 function persistProfile() {
   try { if (typeof persistenceMod.saveProfile === 'function') persistenceMod.saveProfile(); } catch (e) {}
 }
+
 function refreshUI() {
   try {
     if (typeof runtimeMod.rerender === 'function') runtimeMod.rerender();
@@ -107,8 +117,16 @@ function refreshUI() {
 
 // 4. State
 const BASE_STATE_KEY = 'viewport_state_v1';
-function currentUserId() { return state.user?.id || state.authUser?.id || null; }
-function stateStorageKey() { const uid = currentUserId(); return uid ? `${BASE_STATE_KEY}_${uid}` : `${BASE_STATE_KEY}_local`; }
+function currentUserId() {
+  return (state.ownerId && state.ownerId !== 'local' ? state.ownerId : null)
+    || state.user?.id
+    || state.authUser?.id
+    || null;
+}
+function stateStorageKey() {
+  const uid = currentUserId();
+  return uid ? `${BASE_STATE_KEY}_${uid}` : `${BASE_STATE_KEY}_local`;
+}
 
 function ensureStateShape() {
   state.company = state.company || {};
@@ -117,8 +135,13 @@ function ensureStateShape() {
     vatEnabled: false, vatInclusive: false, sbcEnabled: false, openingCash: 0, openingRetainedEarnings: 0,
     inventory: 0, tradeReceivables: 0, tradePayables: 0, longTermLoans: 0, deferredTax: 0, otherNonCurrentAssets: 0
   };
-  for (const [k, v] of Object.entries(defaults)) if (state.company[k] === undefined) state.company[k] = v;
-  for (const k of ['incomes','expenses','invoices','quotes','bills','products','employees','assets','partners','suppliers','drawings','filings','audit','team']) {
+  for (const [k, v] of Object.entries(defaults)) {
+    if (state.company[k] === undefined) state.company[k] = v;
+  }
+  for (const k of [
+    'incomes','expenses','invoices','quotes','bills','products','employees',
+    'assets','partners','suppliers','drawings','filings','audit','team'
+  ]) {
     if (!Array.isArray(state[k])) state[k] = [];
   }
 }
@@ -142,58 +165,141 @@ function loadLocalState() {
 }
 
 // 5. Remote sync
+const DATA_KEYS = [
+  'incomes','expenses','assets','invoices','quotes','bills',
+  'products','employees','partners','suppliers','drawings',
+  'filings','audit','team'
+];
+
+function buildSnapshot() {
+  return {
+    company: state.company || {},
+    incomes: state.incomes || [],
+    expenses: state.expenses || [],
+    assets: state.assets || [],
+    invoices: state.invoices || [],
+    quotes: state.quotes || [],
+    bills: state.bills || [],
+    products: state.products || [],
+    employees: state.employees || [],
+    partners: state.partners || [],
+    suppliers: state.suppliers || [],
+    drawings: state.drawings || [],
+    filings: state.filings || [],
+    audit: state.audit || [],
+    team: state.team || []
+  };
+}
+
 async function loadRemoteData(userId) {
   if (!supabaseClient || !userId) return;
   try {
     const { data: profile } = await supabaseClient.from('profiles').select('*').eq('id', userId).maybeSingle();
     if (profile) {
       state.profile = profile;
-      if (profile.full_name) state.user = Object.assign({}, state.user || {}, { name: profile.full_name, email: profile.email });
+      if (profile.full_name) {
+        state.user = Object.assign({}, state.user || {}, { name: profile.full_name, email: profile.email });
+      }
     }
+
     const { data: subs } = await supabaseClient.from('subscriptions').select('*').eq('user_id', userId);
     if (Array.isArray(subs) && subs.length) {
       state.subscription = subs[0];
       const st = (subs[0].status || '').toLowerCase();
       state.paymentStatus = (st === 'active' || st === 'paid' || st === 'trialing') ? 'paid' : 'pending';
     }
+
     const { data: fin } = await supabaseClient.from('financial_data').select('*').eq('user_id', userId).maybeSingle();
-    if (fin?.data) {
-      Object.assign(state, fin.data);
-      state.company = Object.assign({}, state.company, fin.data.company || {});
+    if (fin) {
+      const json = (fin.data && typeof fin.data === 'object') ? fin.data : {};
+      if (json.company) {
+        state.company = Object.assign({}, state.company, json.company);
+      }
+      for (const key of DATA_KEYS) {
+        if (Array.isArray(json[key])) state[key] = json[key];
+        else if (Array.isArray(fin[key])) state[key] = fin[key];
+      }
       ensureStateShape();
     }
+
     const { data: members } = await supabaseClient.from('workspace_members').select('*').limit(50);
-    if (Array.isArray(members)) state.team = members;
-  } catch (err) { console.warn('[loadRemoteData]', err); }
+    if (Array.isArray(members) && members.length) {
+      const merged = [...(state.team || [])];
+      for (const m of members) {
+        const exists = merged.some(x =>
+          (x.id && m.id && x.id === m.id) ||
+          (x.email && m.email && x.email.toLowerCase() === m.email.toLowerCase())
+        );
+        if (!exists) merged.push(m);
+      }
+      state.team = merged;
+    }
+  } catch (err) {
+    console.warn('[loadRemoteData]', err);
+  }
 }
 
 async function saveRemoteData() {
-  if (!supabaseClient) { console.warn('[save] no supabase client'); return; }
+  if (!supabaseClient) {
+    console.warn('[save] no supabase client');
+    return;
+  }
   const uid = currentUserId();
-  if (!uid) { console.warn('[save] no user — demo mode?'); return; }
-  
+  if (!uid) {
+    console.warn('[save] no authenticated user — skipping cloud save');
+    return;
+  }
+
+  const snapshot = buildSnapshot();
+  const flat = {
+    incomes: snapshot.incomes,
+    expenses: snapshot.expenses,
+    assets: snapshot.assets,
+    invoices: snapshot.invoices,
+    quotes: snapshot.quotes,
+    bills: snapshot.bills,
+    products: snapshot.products,
+    employees: snapshot.employees,
+    partners: snapshot.partners,
+    suppliers: snapshot.suppliers,
+    drawings: snapshot.drawings,
+    filings: snapshot.filings,
+    audit: snapshot.audit
+  };
+
+  const fullPayload = Object.assign({
+    user_id: uid,
+    data: snapshot,
+    updated_at: new Date().toISOString()
+  }, flat);
+
+  const dataOnlyPayload = {
+    user_id: uid,
+    data: snapshot,
+    updated_at: new Date().toISOString()
+  };
+
   try {
-    const { error } = await supabaseClient.from('financial_data').upsert({
-      user_id: uid,
-      data: {
-        company: state.company, incomes: state.incomes, expenses: state.expenses,
-        invoices: state.invoices, quotes: state.quotes, bills: state.bills,
-        products: state.products, employees: state.employees, assets: state.assets,
-        partners: state.partners, suppliers: state.suppliers, drawings: state.drawings,
-        filings: state.filings
-      },
-      updated_at: new Date().toISOString()
-    }, { onConflict: 'user_id' });
-    
+    let { error } = await supabaseClient
+      .from('financial_data')
+      .upsert(fullPayload, { onConflict: 'user_id' });
+
+    // Fallback if the table only has the JSONB `data` column
+    if (error && (error.code === 'PGRST204' || /column/i.test(error.message || ''))) {
+      const retry = await supabaseClient
+        .from('financial_data')
+        .upsert(dataOnlyPayload, { onConflict: 'user_id' });
+      error = retry.error;
+    }
+
     if (error) {
       console.error('[save] failed:', error);
-      // Display the error to the user
-      notify('Cloud save failed: ' + error.message, 'warn'); 
+      notify('Cloud save failed: ' + error.message, 'warn');
     } else {
-      console.log('[save] successful'); // Optional: confirm success
+      console.log('[save] successful');
     }
-  } catch (err) { 
-    console.error('[save] failed:', err); 
+  } catch (err) {
+    console.error('[save] failed:', err);
     notify('Cloud save failed: ' + err.message, 'warn');
   }
 }
@@ -225,6 +331,12 @@ function updateUserChip() {
   const elName = document.getElementById('userName'), elAvatar = document.getElementById('userAvatar');
   if (elName) elName.textContent = name;
   if (elAvatar) elAvatar.textContent = name.trim().split(/\s+/).map(p => p[0]).join('').slice(0, 2).toUpperCase() || 'U';
+
+  // Keep Profile tab inputs in sync
+  const profName = document.getElementById('profName');
+  const profEmail = document.getElementById('profEmail');
+  if (profName) profName.value = state.user?.name || '';
+  if (profEmail) profEmail.value = state.user?.email || '';
 }
 
 // 7. Auth change handler
@@ -236,15 +348,30 @@ async function handleAuthChange(event, session) {
       return;
     }
     const u = session.user;
-    state.user = { id: u.id, email: u.email, name: u.user_metadata?.full_name || u.user_metadata?.name || u.email };
+    state.user = {
+      id: u.id,
+      email: u.email,
+      name: u.user_metadata?.full_name || u.user_metadata?.name || u.email
+    };
+    // Ensure persistence.js has the active user ID
+    if (!state.ownerId || state.ownerId === 'local') {
+      state.ownerId = u.id;
+    }
+
     loadLocalState();
     await loadRemoteData(u.id);
     updateUserChip();
+
     const st = (state.subscription?.status || '').toLowerCase();
     const isPaid = state.paymentStatus === 'paid' || st === 'active' || st === 'paid' || st === 'trialing';
     const isLocalDemo = localStorage.getItem('viewport_demo_mode') === '1';
-    if (!isPaid && !isLocalDemo) showPaymentScreen();
-    else { showAppScreen(); renderAll(); }
+
+    if (!isPaid && !isLocalDemo) {
+      showPaymentScreen();
+    } else {
+      showAppScreen();
+      renderAll();
+    }
   } catch (err) {
     console.error('[auth] failed:', err);
     showLandingScreen();
@@ -257,12 +384,14 @@ async function handleAuthChange(event, session) {
 window.logout = async function logout() {
   try { await supabaseClient?.auth?.signOut(); } catch (_) {}
   state.user = null;
+  state.ownerId = null;
   localStorage.removeItem('viewport_demo_mode');
   showLandingScreen();
 };
 
 window.enterDemoWorkspace = function enterDemoWorkspace() {
   localStorage.setItem('viewport_demo_mode', '1');
+  state.ownerId = 'local';
   showAppScreen();
   ensureStateShape();
   renderAll();
@@ -283,36 +412,59 @@ window.updateProfile = async function updateProfile() {
   const name = document.getElementById('profName')?.value?.trim();
   if (state.user) state.user.name = name || state.user.name;
   if (supabaseClient && state.user?.id) {
-    try { await supabaseClient.from('profiles').upsert({ id: state.user.id, full_name: state.user.name, email: state.user.email }); } catch (_) {}
+    try {
+      await supabaseClient.from('profiles').upsert({
+        id: state.user.id,
+        full_name: state.user.name,
+        email: state.user.email
+      });
+    } catch (_) {}
   }
-  updateUserChip(); persistState(); notify('Profile updated', 'ok');
+  updateUserChip();
+  persistState();
+  logActivity('profile_update', 'Updated profile name to ' + (state.user?.name || ''));
+  notify('Profile updated', 'ok');
 };
 
 window.sendPasswordReset = async function sendPasswordReset() {
   const email = state.user?.email || document.getElementById('profEmail')?.value;
   if (!email || !supabaseClient) return notify('No email available', 'warn');
-  try { await supabaseClient.auth.resetPasswordForEmail(email); notify('Password reset email sent', 'ok'); } catch (_) { notify('Could not send reset email', 'warn'); }
+  try {
+    await supabaseClient.auth.resetPasswordForEmail(email);
+    notify('Password reset email sent', 'ok');
+  } catch (_) {
+    notify('Could not send reset email', 'warn');
+  }
 };
 
 window.clearAuditLog = function clearAuditLog() {
-  state.audit = []; persistState(); renderAuditTableFromState(); notify('Audit log cleared', 'ok');
+  state.audit = [];
+  persistState();
+  saveRemoteData();
+  renderAuditTableFromState();
+  notify('Audit log cleared', 'ok');
 };
 
 // 9. CSV Import
 let parsedCsvRows = [], parsedCsvHeaders = [];
 window.handleCsvUpload = function handleCsvUpload(event) {
-  const file = event?.target?.files?.[0]; if (!file || typeof Papa === 'undefined') return;
+  const file = event?.target?.files?.[0];
+  if (!file || typeof Papa === 'undefined') return;
   Papa.parse(file, {
-    header: false, skipEmptyLines: true,
+    header: false,
+    skipEmptyLines: true,
     complete: (results) => {
-      const rows = results.data || []; if (!rows.length) return notify('CSV empty', 'warn');
+      const rows = results.data || [];
+      if (!rows.length) return notify('CSV empty', 'warn');
       parsedCsvHeaders = rows[0].map((h, i) => h || `Column ${i + 1}`);
       parsedCsvRows = rows.slice(1);
       document.getElementById('mappingCard')?.classList.remove('hidden');
       const selects = ['mapDate', 'mapDesc', 'mapAmount', 'mapAmount2'];
       selects.forEach(id => {
-        const sel = document.getElementById(id); if (!sel) return;
-        sel.innerHTML = (id === 'mapAmount2' ? '<option value="">-- None --</option>' : '') + parsedCsvHeaders.map((h, i) => `<option value="${i}">${esc(h)}</option>`).join('');
+        const sel = document.getElementById(id);
+        if (!sel) return;
+        sel.innerHTML = (id === 'mapAmount2' ? '<option value="">-- None --</option>' : '')
+          + parsedCsvHeaders.map((h, i) => `<option value="${i}">${esc(h)}</option>`).join('');
       });
       parsedCsvHeaders.forEach((h, i) => {
         const low = String(h).toLowerCase();
@@ -322,46 +474,96 @@ window.handleCsvUpload = function handleCsvUpload(event) {
       });
       const head = document.getElementById('previewHead'), body = document.getElementById('previewBody');
       if (head) head.innerHTML = '<tr>' + parsedCsvHeaders.map(h => `<th>${esc(h)}</th>`).join('') + '</tr>';
-      if (body) body.innerHTML = parsedCsvRows.slice(0, 15).map(row => '<tr>' + parsedCsvHeaders.map((_, i) => `<td>${esc(row[i] ?? '')}</td>`).join('') + '</tr>').join('');
+      if (body) body.innerHTML = parsedCsvRows.slice(0, 15).map(row =>
+        '<tr>' + parsedCsvHeaders.map((_, i) => `<td>${esc(row[i] ?? '')}</td>`).join('') + '</tr>'
+      ).join('');
     }
   });
 };
-window.cancelImport = () => { parsedCsvRows = []; parsedCsvHeaders = []; const i = document.getElementById('csvFileInput'); if (i) i.value = ''; document.getElementById('mappingCard')?.classList.add('hidden'); };
+
+window.cancelImport = () => {
+  parsedCsvRows = [];
+  parsedCsvHeaders = [];
+  const i = document.getElementById('csvFileInput');
+  if (i) i.value = '';
+  document.getElementById('mappingCard')?.classList.add('hidden');
+};
+
 window.processImport = () => {
   if (!parsedCsvRows.length) return notify('No rows', 'warn');
-  const dIdx = Number(document.getElementById('mapDate')?.value), descIdx = Number(document.getElementById('mapDesc')?.value), amtIdx = Number(document.getElementById('mapAmount')?.value);
+  const dIdx = Number(document.getElementById('mapDate')?.value);
+  const descIdx = Number(document.getElementById('mapDesc')?.value);
+  const amtIdx = Number(document.getElementById('mapAmount')?.value);
   const mode = document.getElementById('mapType')?.value || 'auto';
   let imported = 0;
+
   parsedCsvRows.forEach(row => {
-    let amt = parseFloat(String(row[amtIdx] ?? '').replace(/[^0-9.-]/g, '')); if (isNaN(amt)) return;
-    const dateStr = String(row[dIdx] || '').match(/^\d{4}-\d{2}-\d{2}/) ? String(row[dIdx]).slice(0, 10) : todayISO();
+    const rawAmt = String(row[amtIdx] ?? '').replace(/[^0-9.-]/g, '');
+    let amt = parseFloat(rawAmt);
+    if (isNaN(amt)) return;
+
+    const rawDate = String(row[dIdx] || '');
+    const dateStr = rawDate.match(/^\d{4}-\d{2}-\d{2}/) ? rawDate.slice(0, 10) : todayISO();
     const isIncome = mode === 'income' || (mode === 'auto' && amt > 0);
-    const rec = { id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()), date: dateStr, desc: row[descIdx] || 'Imported', category: isIncome ? 'Sales' : 'General', amount: Math.abs(amt), method: 'EFT' };
-    if (isIncome) state.incomes.push(rec); else state.expenses.push(rec);
+
+    const rec = {
+      id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()),
+      date: dateStr,
+      desc: row[descIdx] || 'Imported',
+      category: isIncome ? 'Sales' : 'General',
+      amount: Math.abs(amt),
+      method: 'EFT'
+    };
+    if (isIncome) state.incomes.push(rec);
+    else state.expenses.push(rec);
     imported++;
   });
-  persistState(); saveRemoteData(); window.cancelImport(); refreshUI(); notify(`Imported ${imported} transaction(s)`, 'ok');
+
+  persistState();
+  saveRemoteData();
+  logActivity('csv_import', `Imported ${imported} transaction(s)`);
+  window.cancelImport();
+  refreshUI();
+  notify(`Imported ${imported} transaction(s)`, 'ok');
 };
 
 // 10. File download & CSV
 function downloadFile(filename, content, mime = 'text/plain') {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
-  const a = document.createElement('a'); a.href = url; a.download = filename;
-  document.body.appendChild(a); a.click(); a.remove();
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-function toCsv(rows) { return rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n'); }
+
+function toCsv(rows) {
+  return rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+}
 
 // 11. Period & theme
 function bindPeriodControls() {
   const preset = document.getElementById('periodPreset');
-  preset?.addEventListener('change', () => { state.periodPreset = preset.value; syncPeriodInputs(); refreshUI(); });
-  ['periodFrom', 'periodTo'].forEach(id => document.getElementById(id)?.addEventListener('change', () => { if (preset) preset.value = 'custom'; refreshUI(); }));
+  preset?.addEventListener('change', () => {
+    state.periodPreset = preset.value;
+    syncPeriodInputs();
+    refreshUI();
+  });
+  ['periodFrom', 'periodTo'].forEach(id => {
+    document.getElementById(id)?.addEventListener('change', () => {
+      if (preset) preset.value = 'custom';
+      refreshUI();
+    });
+  });
   document.getElementById('granSeg')?.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-gran]'); if (!btn) return;
+    const btn = e.target.closest('button[data-gran]');
+    if (!btn) return;
     document.querySelectorAll('#granSeg button').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active'); setTrackGran(btn.dataset.gran);
+    btn.classList.add('active');
+    setTrackGran(btn.dataset.gran);
   });
 }
 
@@ -372,6 +574,7 @@ function applyTheme(theme) {
   else root.setAttribute('data-theme', window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
   localStorage.setItem('viewport_theme', theme);
 }
+
 function bindThemeControls() {
   applyTheme(localStorage.getItem('viewport_theme') || 'system');
   document.getElementById('themeToggle')?.addEventListener('click', () => {
@@ -379,55 +582,96 @@ function bindThemeControls() {
     applyTheme(cur === 'light' ? 'dark' : cur === 'dark' ? 'system' : 'light');
   });
   document.getElementById('themeSeg')?.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-theme-set]'); if (btn) applyTheme(btn.dataset.themeSet);
+    const btn = e.target.closest('button[data-theme-set]');
+    if (btn) applyTheme(btn.dataset.themeSet);
   });
 }
 
 // 12. Auth controls
 function bindAuthControls() {
-  document.querySelectorAll('[data-auth]').forEach(btn => btn.addEventListener('click', (e) => { e.preventDefault(); showAuthScreen(btn.getAttribute('data-auth') === 'signup' ? 'signup' : 'login'); }));
-  document.querySelectorAll('[data-goto="landing"]').forEach(el => el.addEventListener('click', (e) => { e.preventDefault(); showLandingScreen(); }));
-  document.querySelectorAll('.pw-toggle').forEach(btn => btn.addEventListener('click', () => { const input = document.getElementById(btn.dataset.pw); if (input) input.type = input.type === 'password' ? 'text' : 'password'; }));
+  document.querySelectorAll('[data-auth]').forEach(btn =>
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      showAuthScreen(btn.getAttribute('data-auth') === 'signup' ? 'signup' : 'login');
+    })
+  );
+  document.querySelectorAll('[data-goto="landing"]').forEach(el =>
+    el.addEventListener('click', (e) => { e.preventDefault(); showLandingScreen(); })
+  );
+  document.querySelectorAll('.pw-toggle').forEach(btn =>
+    btn.addEventListener('click', () => {
+      const input = document.getElementById(btn.dataset.pw);
+      if (input) input.type = input.type === 'password' ? 'text' : 'password';
+    })
+  );
+
   const burger = document.getElementById('lBurger'), mobile = document.getElementById('lMobile');
   burger?.addEventListener('click', () => mobile?.classList.toggle('open'));
 
   document.getElementById('forgotLink')?.addEventListener('click', async (e) => {
-    e.preventDefault(); const email = document.getElementById('lgEmail')?.value?.trim();
+    e.preventDefault();
+    const email = document.getElementById('lgEmail')?.value?.trim();
     if (!email) return showAuthAlert('Enter your email first.');
     if (!supabaseClient) return showAuthAlert('Supabase not configured.');
-    try { await supabaseClient.auth.resetPasswordForEmail(email); showAuthAlert('Password reset email sent.', '✅'); } catch (err) { showAuthAlert(err.message); }
+    try {
+      await supabaseClient.auth.resetPasswordForEmail(email);
+      showAuthAlert('Password reset email sent.', '✅');
+    } catch (err) {
+      showAuthAlert(err.message);
+    }
   });
 
   document.getElementById('loginForm')?.addEventListener('submit', async (e) => {
-    e.preventDefault(); showAuthAlert('');
-    const email = document.getElementById('lgEmail')?.value?.trim(), pw = document.getElementById('lgPw')?.value;
+    e.preventDefault();
+    showAuthAlert('');
+    const email = document.getElementById('lgEmail')?.value?.trim();
+    const pw = document.getElementById('lgPw')?.value;
     if (!email || !pw) return showAuthAlert('Enter email and password.');
     if (!supabaseClient) return showAuthAlert('Supabase not configured.');
     try {
       const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password: pw });
       if (error) return showAuthAlert(error.message);
       await handleAuthChange('SIGNED_IN', data.session);
-    } catch (err) { showAuthAlert(err.message); }
+    } catch (err) {
+      showAuthAlert(err.message);
+    }
   });
 
   document.getElementById('signupForm')?.addEventListener('submit', async (e) => {
-    e.preventDefault(); showAuthAlert('');
-    const name = document.getElementById('suName')?.value?.trim(), biz = document.getElementById('suBiz')?.value?.trim();
-    const orgType = document.getElementById('suOrgType')?.value || 'company', email = document.getElementById('suEmail')?.value?.trim();
-    const pw = document.getElementById('suPw')?.value, pw2 = document.getElementById('suPw2')?.value;
+    e.preventDefault();
+    showAuthAlert('');
+    const name = document.getElementById('suName')?.value?.trim();
+    const biz = document.getElementById('suBiz')?.value?.trim();
+    const orgType = document.getElementById('suOrgType')?.value || 'company';
+    const email = document.getElementById('suEmail')?.value?.trim();
+    const pw = document.getElementById('suPw')?.value;
+    const pw2 = document.getElementById('suPw2')?.value;
     const terms = e.target.querySelector('input[name="terms"]')?.checked;
+
     if (!name || !biz || !email || !pw) return showAuthAlert('Complete all required fields.');
     if (pw.length < 8) return showAuthAlert('Password must be 8+ characters.');
     if (pw !== pw2) return showAuthAlert('Passwords do not match.');
     if (!terms) return showAuthAlert('Please tick the terms checkbox.');
     if (!supabaseClient) return showAuthAlert('Supabase not configured.');
+
     try {
-      const { data, error } = await supabaseClient.auth.signUp({ email, password: pw, options: { data: { full_name: name, org_name: biz, org_type: orgType } } });
+      const { data, error } = await supabaseClient.auth.signUp({
+        email,
+        password: pw,
+        options: { data: { full_name: name, org_name: biz, org_type: orgType } }
+      });
       if (error) return showAuthAlert(error.message);
-      state.company.name = biz; state.company.orgType = orgType; persistState();
+      state.company.name = biz;
+      state.company.orgType = orgType;
+      persistState();
       if (data.session) await handleAuthChange('SIGNED_IN', data.session);
-      else { showAuthAlert('Account created. Check your email to confirm.', '✅'); switchAuthForm('login'); }
-    } catch (err) { showAuthAlert(err.message); }
+      else {
+        showAuthAlert('Account created. Check your email to confirm.', '✅');
+        switchAuthForm('login');
+      }
+    } catch (err) {
+      showAuthAlert(err.message);
+    }
   });
 }
 
@@ -436,7 +680,8 @@ function bindAppControls() {
   // Tabs
   const tabs = document.getElementById('tabs');
   tabs?.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-view]'); if (!btn) return;
+    const btn = e.target.closest('button[data-view]');
+    if (!btn) return;
     tabs.querySelectorAll('button').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
@@ -448,16 +693,23 @@ function bindAppControls() {
 
   // Data-print buttons
   document.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-print]'); if (!btn) return;
+    const btn = e.target.closest('[data-print]');
+    if (!btn) return;
     const map = {
-      'income-statement': printIncomeStatement, 'balance-sheet': printBalanceSheet,
-      'cash-flow': printCashFlow, 'afs': printAfsPack, 'vat201': printVat201,
-      'emp201': printEmp201, 'irp6': printIrp6, 'uif': printUifDeclaration, 'roe': printRoe
+      'income-statement': printIncomeStatement,
+      'balance-sheet': printBalanceSheet,
+      'cash-flow': printCashFlow,
+      'afs': printAfsPack,
+      'vat201': printVat201,
+      'emp201': printEmp201,
+      'irp6': printIrp6,
+      'uif': printUifDeclaration,
+      'roe': printRoe
     };
     map[btn.dataset.print]?.();
   });
 
-  // Direct Print & Export button bindings (eFiling, Labour, Reports, Tax, Registers)
+  // Direct Print & Export button bindings
   document.getElementById('btnPrintAfs')?.addEventListener('click', () => printAfsPack());
   document.getElementById('btnVatPrint')?.addEventListener('click', () => printVat201());
   document.getElementById('btnEmpPrint')?.addEventListener('click', () => printEmp201());
@@ -470,33 +722,46 @@ function bindAppControls() {
     const r = getPeriodRange(), v = computeVat201(r.from, r.to);
     downloadFile('vat201.csv', toCsv([
       ['Field', 'Amount'],
-      ['1. Standard supplies', v?.stdIn || 0], ['2. Zero-rated', v?.zeroIn || 0], ['3. Exempt', v?.exemptIn || 0],
-      ['4. Total supplies', v?.totalSupplies || 0], ['5. Output VAT', v?.outputTax || 0],
-      ['6. Standard supplies exp', v?.stdInExp || 0], ['7. Input VAT', v?.inputTax || 0],
+      ['1. Standard supplies', v?.stdIn || 0],
+      ['2. Zero-rated', v?.zeroIn || 0],
+      ['3. Exempt', v?.exemptIn || 0],
+      ['4. Total supplies', v?.totalSupplies || 0],
+      ['5. Output VAT', v?.outputTax || 0],
+      ['6. Standard supplies exp', v?.stdInExp || 0],
+      ['7. Input VAT', v?.inputTax || 0],
       ['8. VAT Payable/(Refundable)', v?.vatPayable || 0]
     ]), 'text/csv');
   });
 
   document.getElementById('btnEmpCsv')?.addEventListener('click', () => {
     const r = getPeriodRange(), e = computeEmp201(r.from, r.to);
-    const rows = [['Employee', 'ID', 'Gross', 'PAYE', 'UIF', 'SDL', 'Net'],
+    const rows = [
+      ['Employee', 'ID', 'Gross', 'PAYE', 'UIF', 'SDL', 'Net'],
       ...(e?.employees || []).map(x => [x.name, x.idNo, x.gross, x.paye, x.uif, x.sdl, x.net]),
-      ['Total', '', e?.totals?.gross || 0, e?.totals?.paye || 0, e?.totals?.uif || 0, e?.totals?.sdl || 0, e?.totals?.net || 0]];
+      ['Total', '', e?.totals?.gross || 0, e?.totals?.paye || 0, e?.totals?.uif || 0, e?.totals?.sdl || 0, e?.totals?.net || 0]
+    ];
     downloadFile('emp201.csv', toCsv(rows), 'text/csv');
   });
 
   document.getElementById('btnUifCsv')?.addEventListener('click', () => {
     const r = getPeriodRange(), u = computeUif(r.from, r.to);
-    const rows = [['Employee', 'ID', 'Gross', 'Employee 1%', 'Employer 1%', 'Total'],
+    const rows = [
+      ['Employee', 'ID', 'Gross', 'Employee 1%', 'Employer 1%', 'Total'],
       ...(u?.employees || []).map(x => [x.name, x.idNo, x.gross, x.employee, x.employer, x.total]),
-      ['Total', '', u?.totals?.gross || 0, u?.totals?.employee || 0, u?.totals?.employer || 0, u?.totals?.total || 0]];
+      ['Total', '', u?.totals?.gross || 0, u?.totals?.employee || 0, u?.totals?.employer || 0, u?.totals?.total || 0]
+    ];
     downloadFile('uif_declaration.csv', toCsv(rows), 'text/csv');
   });
 
   // Export filing register
   document.getElementById('btnExportFilings')?.addEventListener('click', () => {
-    const rows = [['Type', 'Period', 'Due Date', 'Amount', 'Status', 'Payment Ref'],
-      ...(state.filings || []).map(f => [FILING_TYPES[f.type]?.label || f.type, f.period, f.dueDate, f.amount, filingStatus(f), f.paymentRef || ''])];
+    const rows = [
+      ['Type', 'Period', 'Due Date', 'Amount', 'Status', 'Payment Ref'],
+      ...(state.filings || []).map(f => [
+        FILING_TYPES[f.type]?.label || f.type,
+        f.period, f.dueDate, f.amount, filingStatus(f), f.paymentRef || ''
+      ])
+    ];
     downloadFile('filing_register.csv', toCsv(rows), 'text/csv');
   });
 
@@ -504,7 +769,9 @@ function bindAppControls() {
     const list = state.filings || [];
     const html = '<div class="print-doc">' + printCompanyBlock('FILING REGISTER & PENALTY EXPOSURE', todayISO()) +
       '<table><thead><tr><th>Type</th><th>Period</th><th>Due Date</th><th class="r">Amount</th><th>Status</th><th>Payment Ref</th></tr></thead><tbody>' +
-      (list.length ? list.map(f => '<tr><td>' + esc(FILING_TYPES[f.type]?.label || f.type) + '</td><td>' + esc(f.period || '') + '</td><td>' + esc(f.dueDate || '') + '</td><td class="r">' + money(f.amount) + '</td><td>' + esc(filingStatus(f)) + '</td><td>' + esc(f.paymentRef || '—') + '</td></tr>').join('') : '<tr><td colspan="6">No filings.</td></tr>') +
+      (list.length
+        ? list.map(f => '<tr><td>' + esc(FILING_TYPES[f.type]?.label || f.type) + '</td><td>' + esc(f.period || '') + '</td><td>' + esc(f.dueDate || '') + '</td><td class="r">' + money(f.amount) + '</td><td>' + esc(filingStatus(f)) + '</td><td>' + esc(f.paymentRef || '—') + '</td></tr>').join('')
+        : '<tr><td colspan="6">No filings.</td></tr>') +
       '</tbody></table></div>';
     printHtml(html);
   });
@@ -512,22 +779,40 @@ function bindAppControls() {
   // Export JSON packages
   document.getElementById('btnExportEfiling')?.addEventListener('click', () => {
     const r = getPeriodRange();
-    downloadFile('efiling_package.json', JSON.stringify({ period: r, vat: computeVat201(r.from, r.to), emp: computeEmp201(r.from, r.to), irp6: computeIrp6(r.from, r.to), filings: state.filings }, null, 2), 'application/json');
+    downloadFile('efiling_package.json', JSON.stringify({
+      period: r,
+      vat: computeVat201(r.from, r.to),
+      emp: computeEmp201(r.from, r.to),
+      irp6: computeIrp6(r.from, r.to),
+      filings: state.filings
+    }, null, 2), 'application/json');
   });
 
   document.getElementById('btnExportLabour')?.addEventListener('click', () => {
     const r = getPeriodRange();
-    downloadFile('labour_package.json', JSON.stringify({ period: r, uif: computeUif(r.from, r.to), roe: computeRoe() }, null, 2), 'application/json');
+    downloadFile('labour_package.json', JSON.stringify({
+      period: r,
+      uif: computeUif(r.from, r.to),
+      roe: computeRoe()
+    }, null, 2), 'application/json');
   });
 
   document.getElementById('btnExportPartners')?.addEventListener('click', () => {
-    const rows = [['Name', 'Share %', 'Contribution', 'Agreement'], ...(state.partners || []).map(p => [p.name, p.share, p.contribution, p.agreement])];
+    const rows = [
+      ['Name', 'Share %', 'Contribution', 'Agreement'],
+      ...(state.partners || []).map(p => [p.name, p.share, p.contribution, p.agreement])
+    ];
     downloadFile('partners.csv', toCsv(rows), 'text/csv');
   });
+
   document.getElementById('btnExportSuppliers')?.addEventListener('click', () => {
-    const rows = [['Name', 'Category', 'Contact', 'Terms'], ...(state.suppliers || []).map(s => [s.name, s.category, s.contact, s.terms])];
+    const rows = [
+      ['Name', 'Category', 'Contact', 'Terms'],
+      ...(state.suppliers || []).map(s => [s.name, s.category, s.contact, s.terms])
+    ];
     downloadFile('suppliers.csv', toCsv(rows), 'text/csv');
   });
+
   document.getElementById('btnExportAll')?.addEventListener('click', () => {
     downloadFile('viewport_workbook.json', JSON.stringify(state, null, 2), 'application/json');
   });
@@ -539,7 +824,11 @@ function bindAppControls() {
       id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
       type, period, dueDate: todayISO(), amount: amount || 0, status: 'submitted'
     });
-    persistState(); saveRemoteData(); refreshUI(); notify(type + ' filing recorded', 'ok');
+    persistState();
+    saveRemoteData();
+    logActivity('filing_recorded', `${type} filing recorded for ${period} (${money(amount || 0)})`);
+    refreshUI();
+    notify(type + ' filing recorded', 'ok');
   };
 
   document.getElementById('btnVatRecord')?.addEventListener('click', () => {
@@ -565,9 +854,12 @@ function bindAppControls() {
 
   // Invoice / Quote / Payslip / Filing row print
   document.addEventListener('click', (e) => {
-    const invBtn = e.target.closest('[data-print-inv]'); if (invBtn) return printInvoice(invBtn.dataset.printInv);
-    const qtBtn = e.target.closest('[data-print-quote]'); if (qtBtn) return printQuote(qtBtn.dataset.printQuote);
-    const payBtn = e.target.closest('[data-print-payslip]'); if (payBtn) return printPayslips(payBtn.dataset.printPayslip);
+    const invBtn = e.target.closest('[data-print-inv]');
+    if (invBtn) return printInvoice(invBtn.dataset.printInv);
+    const qtBtn = e.target.closest('[data-print-quote]');
+    if (qtBtn) return printQuote(qtBtn.dataset.printQuote);
+    const payBtn = e.target.closest('[data-print-payslip]');
+    if (payBtn) return printPayslips(payBtn.dataset.printPayslip);
     const fileBtn = e.target.closest('[data-filing-print]');
     if (fileBtn) {
       const f = (state.filings || []).find(x => x.id === fileBtn.dataset.filingPrint);
@@ -575,72 +867,256 @@ function bindAppControls() {
     }
   });
 
-  // Deletes & mark paid
+  // Deletes
   document.addEventListener('click', (e) => {
     const del = e.target.closest('[data-del-income],[data-del-expense],[data-del-inv],[data-del-quote],[data-del-bill],[data-del-product],[data-del-emp],[data-del-asset],[data-del-partner],[data-del-supplier],[data-del-drawing],[data-filing-del]');
     if (!del) return;
     const d = del.dataset;
-    if (d.delIncome) state.incomes = state.incomes.filter(x => x.id !== d.delIncome);
-    else if (d.delExpense) state.expenses = state.expenses.filter(x => x.id !== d.delExpense);
-    else if (d.delInv) state.invoices = state.invoices.filter(x => x.id !== d.delInv);
-    else if (d.delQuote) state.quotes = state.quotes.filter(x => x.id !== d.delQuote);
-    else if (d.delBill) state.bills = state.bills.filter(x => x.id !== d.delBill);
-    else if (d.delProduct) state.products = state.products.filter(x => x.id !== d.delProduct);
-    else if (d.delEmp) state.employees = state.employees.filter(x => x.id !== d.delEmp);
-    else if (d.delAsset) state.assets = state.assets.filter(x => x.id !== d.delAsset);
-    else if (d.delPartner) state.partners = state.partners.filter(x => x.id !== d.delPartner);
-    else if (d.delSupplier) state.suppliers = state.suppliers.filter(x => x.id !== d.delSupplier);
-    else if (d.delDrawing) state.drawings = state.drawings.filter(x => x.id !== d.delDrawing);
-    else if (d.filingDel) state.filings = state.filings.filter(x => x.id !== d.filingDel);
-    persistState(); saveRemoteData(); refreshUI();
+    let desc = '';
+    if (d.delIncome) { state.incomes = state.incomes.filter(x => x.id !== d.delIncome); desc = 'income'; }
+    else if (d.delExpense) { state.expenses = state.expenses.filter(x => x.id !== d.delExpense); desc = 'expense'; }
+    else if (d.delInv) { state.invoices = state.invoices.filter(x => x.id !== d.delInv); desc = 'invoice'; }
+    else if (d.delQuote) { state.quotes = state.quotes.filter(x => x.id !== d.delQuote); desc = 'quote'; }
+    else if (d.delBill) { state.bills = state.bills.filter(x => x.id !== d.delBill); desc = 'bill'; }
+    else if (d.delProduct) { state.products = state.products.filter(x => x.id !== d.delProduct); desc = 'product'; }
+    else if (d.delEmp) { state.employees = state.employees.filter(x => x.id !== d.delEmp); desc = 'employee'; }
+    else if (d.delAsset) { state.assets = state.assets.filter(x => x.id !== d.delAsset); desc = 'asset'; }
+    else if (d.delPartner) { state.partners = state.partners.filter(x => x.id !== d.delPartner); desc = 'partner'; }
+    else if (d.delSupplier) { state.suppliers = state.suppliers.filter(x => x.id !== d.delSupplier); desc = 'supplier'; }
+    else if (d.delDrawing) { state.drawings = state.drawings.filter(x => x.id !== d.delDrawing); desc = 'drawing'; }
+    else if (d.filingDel) { state.filings = state.filings.filter(x => x.id !== d.filingDel); desc = 'filing'; }
+
+    persistState();
+    saveRemoteData();
+    logActivity('delete_' + desc, `Deleted ${desc} entry`);
+    refreshUI();
   });
 
+  // Mark paid
   document.addEventListener('click', (e) => {
     const paid = e.target.closest('[data-paid-inv],[data-paid-bill],[data-filing-pay]');
     if (!paid) return;
-    if (paid.dataset.paidInv) { const x = state.invoices.find(i => i.id === paid.dataset.paidInv); if (x) x.paid = true; }
-    else if (paid.dataset.paidBill) { const x = state.bills.find(i => i.id === paid.dataset.paidBill); if (x) x.paid = true; }
-    else if (paid.dataset.filingPay) { const x = state.filings.find(i => i.id === paid.dataset.filingPay); if (x) { x.status = 'paid'; x.paid = true; } }
-    persistState(); saveRemoteData(); refreshUI();
+    if (paid.dataset.paidInv) {
+      const x = state.invoices.find(i => i.id === paid.dataset.paidInv);
+      if (x) { x.paid = true; logActivity('invoice_paid', `Invoice ${x.invNo || ''} marked paid`); }
+    } else if (paid.dataset.paidBill) {
+      const x = state.bills.find(i => i.id === paid.dataset.paidBill);
+      if (x) { x.paid = true; logActivity('bill_paid', `Bill ${x.billNo || ''} marked paid`); }
+    } else if (paid.dataset.filingPay) {
+      const x = state.filings.find(i => i.id === paid.dataset.filingPay);
+      if (x) { x.status = 'paid'; x.paid = true; logActivity('filing_paid', `${x.type || 'Filing'} marked paid`); }
+    }
+    persistState();
+    saveRemoteData();
+    refreshUI();
   });
 
-  // Forms
-  const bindForm = (id, handler) => {
-    const form = document.getElementById(id); if (!form) return;
+  // Standard forms
+  const bindForm = (id, handler, activityAction) => {
+    const form = document.getElementById(id);
+    if (!form) return;
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      handler(new FormData(form));
-      persistState(); saveRemoteData(); refreshUI(); notify('Saved', 'ok'); form.reset();
+      const fd = new FormData(form);
+      handler(fd);
+      persistState();
+      saveRemoteData();
+      if (activityAction) logActivity(activityAction, `Added entry via ${id}`);
+      refreshUI();
+      notify('Saved', 'ok');
+      form.reset();
     });
   };
 
-  bindForm('formIncome', fd => state.incomes.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), date: fd.get('date') || todayISO(), desc: fd.get('desc') || '', category: fd.get('category') || 'Sales', amount: num(fd.get('amount')), vatCode: fd.get('vatCode') || 'std', method: fd.get('method') || 'EFT' }));
-  bindForm('formExpense', fd => state.expenses.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), date: fd.get('date') || todayISO(), desc: fd.get('desc') || '', category: fd.get('category') || 'General', amount: num(fd.get('amount')), vatCode: fd.get('vatCode') || 'std', method: fd.get('method') || 'EFT' }));
-  bindForm('formInvoice', fd => state.invoices.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), invNo: fd.get('invNo') || 'INV-001', client: fd.get('client') || '', date: fd.get('date') || todayISO(), dueDate: fd.get('dueDate') || todayISO(), amount: num(fd.get('amount')), paid: false }));
-  bindForm('formQuote', fd => state.quotes.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), quoteNo: fd.get('quoteNo') || 'QT-001', client: fd.get('client') || '', date: fd.get('date') || todayISO(), dueDate: fd.get('dueDate') || todayISO(), amount: num(fd.get('amount')), status: 'open' }));
-  bindForm('formBill', fd => state.bills.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), billNo: fd.get('billNo') || 'BILL-001', supplier: fd.get('supplier') || '', category: fd.get('category') || 'General', date: fd.get('date') || todayISO(), dueDate: fd.get('dueDate') || todayISO(), amount: num(fd.get('amount')), paid: false }));
-  bindForm('formAsset', fd => state.assets.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), name: fd.get('name') || 'Asset', category: fd.get('category') || 'Equipment', date: fd.get('date') || todayISO(), cost: num(fd.get('cost')), life: num(fd.get('life')) || 5, salvage: num(fd.get('salvage')) || 0 }));
-  bindForm('formInvite', fd => { state.team = state.team || []; state.team.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), email: fd.get('email'), role: fd.get('role') || 'editor', status: 'invited', note: fd.get('note') || '', invitedAt: todayISO() }); });
+  bindForm('formIncome', fd => state.incomes.push({
+    id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
+    date: fd.get('date') || todayISO(),
+    desc: fd.get('desc') || '',
+    category: fd.get('category') || 'Sales',
+    amount: num(fd.get('amount')),
+    vatCode: fd.get('vatCode') || 'std',
+    method: fd.get('method') || 'EFT'
+  }), 'add_income');
+
+  bindForm('formExpense', fd => state.expenses.push({
+    id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
+    date: fd.get('date') || todayISO(),
+    desc: fd.get('desc') || '',
+    category: fd.get('category') || 'General',
+    amount: num(fd.get('amount')),
+    vatCode: fd.get('vatCode') || 'std',
+    method: fd.get('method') || 'EFT'
+  }), 'add_expense');
+
+  bindForm('formInvoice', fd => state.invoices.push({
+    id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
+    invNo: fd.get('invNo') || 'INV-001',
+    client: fd.get('client') || '',
+    date: fd.get('date') || todayISO(),
+    dueDate: fd.get('dueDate') || todayISO(),
+    amount: num(fd.get('amount')),
+    paid: false
+  }), 'add_invoice');
+
+  bindForm('formQuote', fd => state.quotes.push({
+    id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
+    quoteNo: fd.get('quoteNo') || 'QT-001',
+    client: fd.get('client') || '',
+    date: fd.get('date') || todayISO(),
+    dueDate: fd.get('dueDate') || todayISO(),
+    amount: num(fd.get('amount')),
+    status: 'open'
+  }), 'add_quote');
+
+  bindForm('formBill', fd => state.bills.push({
+    id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
+    billNo: fd.get('billNo') || 'BILL-001',
+    supplier: fd.get('supplier') || '',
+    category: fd.get('category') || 'General',
+    date: fd.get('date') || todayISO(),
+    dueDate: fd.get('dueDate') || todayISO(),
+    amount: num(fd.get('amount')),
+    paid: false
+  }), 'add_bill');
+
+  bindForm('formAsset', fd => state.assets.push({
+    id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
+    name: fd.get('name') || 'Asset',
+    category: fd.get('category') || 'Equipment',
+    date: fd.get('date') || todayISO(),
+    cost: num(fd.get('cost')),
+    life: num(fd.get('life')) || 5,
+    salvage: num(fd.get('salvage')) || 0
+  }), 'add_asset');
+
+  // Team Invitation form — saves invite AND sends email via Google Apps Script
+  const inviteForm = document.getElementById('formInvite');
+  inviteForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(inviteForm);
+    const email = String(fd.get('email') || '').trim();
+    const role = fd.get('role') || 'editor';
+    const note = String(fd.get('note') || '').trim();
+
+    if (!email) return notify('Please enter an email address', 'warn');
+
+    const invite = {
+      id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
+      email,
+      role,
+      status: 'invited',
+      note,
+      invitedAt: todayISO()
+    };
+
+    state.team = state.team || [];
+    state.team.push(invite);
+
+    persistState();
+    saveRemoteData();
+
+    const roleLabel = (configMod.ROLE_LABELS && configMod.ROLE_LABELS[role]) || role;
+    logActivity('invite_sent', `Invitation sent to ${email} (${roleLabel})`);
+
+    refreshUI();
+    inviteForm.reset();
+
+    // Send invitation email via Google Apps Script endpoint
+    try {
+      const payload = {
+        action: 'invite',
+        to: email,
+        email: email,
+        role: role,
+        roleLabel: roleLabel,
+        note: note,
+        inviterName: state.user?.name || state.user?.email || 'Team Admin',
+        orgName: state.company?.name || 'Viewport Accounting Tool',
+        inviteUrl: configMod.APP_URL || window.location.href
+      };
+
+      const endpoint = configMod.INVITE_MAIL_ENDPOINT;
+      if (!endpoint) throw new Error('INVITE_MAIL_ENDPOINT is not configured in config.js');
+
+      // Use text/plain to avoid CORS preflight with Google Apps Script
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(payload)
+      });
+
+      const text = await res.text();
+      let data = null;
+      try { data = JSON.parse(text); } catch (_) {}
+
+      if (!res.ok || (data && data.result === 'error')) {
+        throw new Error((data && data.error) || ('HTTP ' + res.status));
+      }
+
+      notify('Invitation email sent to ' + email, 'ok');
+    } catch (err) {
+      console.error('[invite email] failed:', err);
+      notify('Invite saved, but email failed: ' + err.message, 'warn');
+    }
+  });
 
   // Add buttons
-  document.getElementById('btnAddProduct')?.addEventListener('click', () => { state.products.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), name: 'New Product', sku: '', qty: 0, cost: 0, price: 0 }); persistState(); refreshUI(); });
-  document.getElementById('btnAddEmp')?.addEventListener('click', () => { state.employees.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), name: 'New Employee', idNo: '', role: '', gross: 0, isDirector: false }); persistState(); refreshUI(); });
-  document.getElementById('btnAddPartner')?.addEventListener('click', () => { state.partners.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), name: 'New Partner', share: 0, contribution: 0, agreement: '' }); persistState(); refreshUI(); });
-  document.getElementById('btnAddDrawing')?.addEventListener('click', () => { state.drawings.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), date: todayISO(), partner: '', desc: '', amount: 0 }); persistState(); refreshUI(); });
-  document.getElementById('btnAddSupplier')?.addEventListener('click', () => { state.suppliers.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), name: 'New Supplier', category: '', contact: '', terms: '' }); persistState(); refreshUI(); });
-  document.getElementById('btnAddFiling')?.addEventListener('click', () => { state.filings = state.filings || []; state.filings.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), type: 'VAT201', period: '', dueDate: todayISO(), amount: 0, status: 'due' }); persistState(); refreshUI(); });
+  document.getElementById('btnAddProduct')?.addEventListener('click', () => {
+    state.products.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), name: 'New Product', sku: '', qty: 0, cost: 0, price: 0 });
+    persistState(); saveRemoteData(); refreshUI();
+  });
+  document.getElementById('btnAddEmp')?.addEventListener('click', () => {
+    state.employees.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), name: 'New Employee', idNo: '', role: '', gross: 0, isDirector: false });
+    persistState(); saveRemoteData(); refreshUI();
+  });
+  document.getElementById('btnAddPartner')?.addEventListener('click', () => {
+    state.partners.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), name: 'New Partner', share: 0, contribution: 0, agreement: '' });
+    persistState(); saveRemoteData(); refreshUI();
+  });
+  document.getElementById('btnAddDrawing')?.addEventListener('click', () => {
+    state.drawings.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), date: todayISO(), partner: '', desc: '', amount: 0 });
+    persistState(); saveRemoteData(); refreshUI();
+  });
+  document.getElementById('btnAddSupplier')?.addEventListener('click', () => {
+    state.suppliers.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), name: 'New Supplier', category: '', contact: '', terms: '' });
+    persistState(); saveRemoteData(); refreshUI();
+  });
+  document.getElementById('btnAddFiling')?.addEventListener('click', () => {
+    state.filings = state.filings || [];
+    state.filings.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), type: 'VAT201', period: '', dueDate: todayISO(), amount: 0, status: 'due' });
+    persistState(); saveRemoteData(); refreshUI();
+  });
 
   // Inline edits
   document.addEventListener('change', (e) => {
-    const el = e.target, tr = el.closest?.('tr'); if (!tr || !el.dataset) return;
-    if (el.dataset.pfield) { const p = state.products.find(x => x.id === tr.dataset.pid); if (p) p[el.dataset.pfield] = el.type === 'number' ? num(el.value) : el.value; }
-    else if (el.dataset.efield) { const emp = state.employees.find(x => x.id === tr.dataset.eid); if (emp) emp[el.dataset.efield] = el.type === 'checkbox' ? el.checked : (el.type === 'number' ? num(el.value) : el.value); }
-    else if (el.dataset.asfield) { const a = state.assets.find(x => x.id === tr.dataset.asid); if (a) a[el.dataset.asfield] = el.type === 'number' ? num(el.value) : el.value; }
-    else if (el.dataset.ptfield) { const p = state.partners.find(x => x.id === tr.dataset.ptid); if (p) p[el.dataset.ptfield] = el.type === 'number' ? num(el.value) : el.value; }
-    else if (el.dataset.spfield) { const s = state.suppliers.find(x => x.id === tr.dataset.spid); if (s) s[el.dataset.spfield] = el.value; }
-    else if (el.dataset.drwfield) { const d = state.drawings.find(x => x.id === tr.dataset.drwid); if (d) d[el.dataset.drwfield] = el.type === 'number' ? num(el.value) : el.value; }
-    else return;
-    persistState(); saveRemoteData(); refreshUI();
+    const el = e.target, tr = el.closest?.('tr');
+    if (!tr || !el.dataset) return;
+
+    if (el.dataset.pfield) {
+      const p = state.products.find(x => x.id === tr.dataset.pid);
+      if (p) p[el.dataset.pfield] = el.type === 'number' ? num(el.value) : el.value;
+    } else if (el.dataset.efield) {
+      const emp = state.employees.find(x => x.id === tr.dataset.eid);
+      if (emp) emp[el.dataset.efield] = el.type === 'checkbox' ? el.checked : (el.type === 'number' ? num(el.value) : el.value);
+    } else if (el.dataset.asfield) {
+      const a = state.assets.find(x => x.id === tr.dataset.asid);
+      if (a) a[el.dataset.asfield] = el.type === 'number' ? num(el.value) : el.value;
+    } else if (el.dataset.ptfield) {
+      const p = state.partners.find(x => x.id === tr.dataset.ptid);
+      if (p) p[el.dataset.ptfield] = el.type === 'number' ? num(el.value) : el.value;
+    } else if (el.dataset.spfield) {
+      const s = state.suppliers.find(x => x.id === tr.dataset.spid);
+      if (s) s[el.dataset.spfield] = el.value;
+    } else if (el.dataset.drwfield) {
+      const d = state.drawings.find(x => x.id === tr.dataset.drwid);
+      if (d) d[el.dataset.drwfield] = el.type === 'number' ? num(el.value) : el.value;
+    } else {
+      return;
+    }
+
+    persistState();
+    saveRemoteData();
+    refreshUI();
   });
 
   // Settings inputs
@@ -648,27 +1124,46 @@ function bindAppControls() {
     const el = e.target;
     if (!el.dataset?.setting) return;
     const path = el.dataset.setting.split('.');
-    if (path.length === 2) {
-      state[path[0]] = state[path[0]] || {};
-      state[path[0]][path[1]] = el.type === 'checkbox' ? el.checked : (el.type === 'number' ? num(el.value) : el.value);
-      persistState(); saveRemoteData(); refreshUI();
-    }
+    if (path.length !== 2) return;
+
+    state[path[0]] = state[path[0]] || {};
+    state[path[0]][path[1]] = el.type === 'checkbox'
+      ? el.checked
+      : (el.type === 'number' ? num(el.value) : el.value);
+
+    persistState();
+    saveRemoteData();
+    persistProfile();
+    logActivity('setting_change', `${el.dataset.setting} updated`);
+    refreshUI();
   });
 
   document.getElementById('btnClear')?.addEventListener('click', () => {
     if (!confirm('Clear all local data? This cannot be undone.')) return;
-    localStorage.removeItem(stateStorageKey()); localStorage.removeItem(`${BASE_STATE_KEY}_local`); location.reload();
+    localStorage.removeItem(stateStorageKey());
+    localStorage.removeItem(`${BASE_STATE_KEY}_local`);
+    location.reload();
   });
+
   document.getElementById('btnDemo')?.addEventListener('click', () => window.enterDemoWorkspace());
 }
 
 // 14. Clock & year
 function startClock() {
-  const el = document.getElementById('liveClock'); if (!el) return;
-  const tick = () => { const now = new Date(); el.innerHTML = `<span>${now.toLocaleTimeString('en-GB')}</span><span>${now.toLocaleDateString('en-GB')}</span>`; };
-  tick(); setInterval(tick, 1000);
+  const el = document.getElementById('liveClock');
+  if (!el) return;
+  const tick = () => {
+    const now = new Date();
+    el.innerHTML = `<span>${now.toLocaleTimeString('en-GB')}</span><span>${now.toLocaleDateString('en-GB')}</span>`;
+  };
+  tick();
+  setInterval(tick, 1000);
 }
-function setFootYear() { const y = document.getElementById('footYear'); if (y) y.textContent = String(new Date().getFullYear()); }
+
+function setFootYear() {
+  const y = document.getElementById('footYear');
+  if (y) y.textContent = String(new Date().getFullYear());
+}
 
 // 15. Init
 async function init() {
@@ -697,9 +1192,15 @@ async function init() {
       new Promise(res => setTimeout(() => res({ timeout: true }), 3500))
     ]);
 
-    if (sessionResult?.data?.session) await handleAuthChange('INITIAL_SESSION', sessionResult.data.session);
-    else if (localStorage.getItem('viewport_demo_mode') === '1') { showAppScreen(); renderAll(); }
-    else showLandingScreen();
+    if (sessionResult?.data?.session) {
+      await handleAuthChange('INITIAL_SESSION', sessionResult.data.session);
+    } else if (localStorage.getItem('viewport_demo_mode') === '1') {
+      state.ownerId = 'local';
+      showAppScreen();
+      renderAll();
+    } else {
+      showLandingScreen();
+    }
   } catch (err) {
     console.error('[init] failed:', err);
     showLandingScreen();
