@@ -41,13 +41,23 @@ const supabaseClient = resolveSupabaseClient();
 window.__sb = supabaseClient;
 
 // 2. Screen switching
+let paymentWatchTimer = null;
+
 function hideBoot() {
   const boot = document.getElementById('boot');
   if (boot) boot.style.display = 'none';
 }
 
+function stopPaymentWatcher() {
+  if (paymentWatchTimer) {
+    clearInterval(paymentWatchTimer);
+    paymentWatchTimer = null;
+  }
+}
+
 function showAuthScreen(mode = 'login') {
   hideBoot();
+  stopPaymentWatcher();
   const site = document.getElementById('site'), landing = document.getElementById('landing');
   const auth = document.getElementById('auth'), app = document.getElementById('app'), payment = document.getElementById('payment-screen');
   if (payment) payment.style.display = 'none';
@@ -60,6 +70,7 @@ function showAuthScreen(mode = 'login') {
 
 function showLandingScreen() {
   hideBoot();
+  stopPaymentWatcher();
   const site = document.getElementById('site'), landing = document.getElementById('landing');
   const auth = document.getElementById('auth'), app = document.getElementById('app'), payment = document.getElementById('payment-screen');
   if (payment) payment.style.display = 'none';
@@ -71,6 +82,7 @@ function showLandingScreen() {
 
 function showAppScreen() {
   hideBoot();
+  stopPaymentWatcher();
   const site = document.getElementById('site'), app = document.getElementById('app'), payment = document.getElementById('payment-screen');
   if (site) site.style.display = 'none';
   if (payment) payment.style.display = 'none';
@@ -83,6 +95,8 @@ function showPaymentScreen() {
   if (site) site.style.display = 'none';
   if (app) app.style.display = 'none';
   if (payment) payment.style.display = 'flex';
+  updatePaymentUI(false, state.subscription);
+  startPaymentWatcher(currentUserId());
 }
 
 // 3. Helpers
@@ -164,7 +178,204 @@ function loadLocalState() {
   } catch (e) {}
 }
 
-// 5. Remote sync
+// 5. Payment & subscription helpers
+function addMonthsToDate(dateInput, months) {
+  const d = new Date(dateInput);
+  if (isNaN(d.getTime())) return null;
+  d.setMonth(d.getMonth() + months);
+  return d;
+}
+
+function normalizeSubscription(sub) {
+  if (!sub) return null;
+  const start = sub.start_date || sub.start || null;
+  const end = sub.end_date || sub.end || null;
+  const status = String(sub.status || '').toLowerCase();
+  return Object.assign({}, sub, {
+    plan: sub.plan || 'annual',
+    amount: Number(sub.amount ?? configMod.PLAN_PRICE ?? 4850),
+    status,
+    start,
+    end,
+    start_date: start,
+    end_date: end,
+    reference: sub.reference || ''
+  });
+}
+
+function isSubscriptionActive(sub) {
+  const s = normalizeSubscription(sub);
+  if (!s) return false;
+  const activeStatus = ['active', 'paid', 'trialing'].includes(s.status);
+  if (!activeStatus) return false;
+  if (s.end) {
+    const endTime = new Date(s.end.length <= 10 ? s.end + 'T23:59:59' : s.end).getTime();
+    if (!isNaN(endTime) && endTime < Date.now()) return false;
+  }
+  return true;
+}
+
+function computeDaysLeft(endDateStr) {
+  if (!endDateStr) return null;
+  const endTime = new Date(endDateStr.length <= 10 ? endDateStr + 'T23:59:59' : endDateStr).getTime();
+  if (isNaN(endTime)) return null;
+  return Math.max(0, Math.ceil((endTime - Date.now()) / 86400000));
+}
+
+function updatePaymentUI(active, sub) {
+  const s = normalizeSubscription(sub);
+  const daysLeft = s?.end ? computeDaysLeft(s.end) : null;
+  const badge = document.getElementById('planBadge');
+  if (badge) {
+    if (active) badge.textContent = daysLeft != null ? `Active · ${daysLeft}d left` : 'Active';
+    else if (s?.status === 'expired') badge.textContent = 'Expired';
+    else badge.textContent = 'Pending';
+  }
+
+  const statusEl = document.getElementById('paymentStatusText');
+  if (statusEl) {
+    if (active) {
+      statusEl.textContent = 'Payment confirmed — unlocking your workspace…';
+    } else if (s?.status === 'expired') {
+      statusEl.textContent = `Your 12-month access expired${s.end ? ' on ' + s.end : ''}. Please renew to continue.`;
+    } else {
+      statusEl.textContent = 'Complete your once-off payment of R 4 850 with Yoco. After paying, return here — we check automatically every 10 seconds, or click "Check payment status".';
+    }
+  }
+}
+
+async function refreshSubscriptionStatus(userId, opts = {}) {
+  const { silent = false, createIfMissing = false } = opts;
+  if (!supabaseClient || !userId) {
+    return { active: false, subscription: state.subscription || null };
+  }
+  try {
+    const { data: subs, error } = await supabaseClient
+      .from('subscriptions')
+      .select('*')
+      .eq('user_id', userId)
+      .limit(1);
+    if (error) throw error;
+
+    let sub = Array.isArray(subs) && subs.length ? subs[0] : null;
+
+    if (!sub && createIfMissing) {
+      const { data: inserted, error: insErr } = await supabaseClient
+        .from('subscriptions')
+        .insert({
+          user_id: userId,
+          plan: 'annual',
+          amount: configMod.PLAN_PRICE || 4850,
+          status: 'pending',
+          reference: userId
+        })
+        .select('*')
+        .maybeSingle();
+      if (insErr) {
+        console.warn('[subscription insert]', insErr);
+        if (!silent) notify('Could not initialise subscription: ' + insErr.message, 'warn');
+      } else {
+        sub = inserted;
+      }
+    }
+
+    state.subscription = normalizeSubscription(sub);
+    const active = isSubscriptionActive(sub);
+    const rawStatus = String(sub?.status || '').toLowerCase();
+    state.paymentStatus = active ? 'paid' : (rawStatus === 'expired' ? 'expired' : 'pending');
+    updatePaymentUI(active, state.subscription);
+    return { active, subscription: state.subscription, raw: sub };
+  } catch (err) {
+    console.error('[refreshSubscriptionStatus]', err);
+    if (!silent) notify('Could not check payment status: ' + err.message, 'warn');
+    return { active: false, subscription: state.subscription || null, error: err };
+  }
+}
+
+function startPaymentWatcher(userId) {
+  stopPaymentWatcher();
+  if (!userId) return;
+
+  const check = async () => {
+    const payment = document.getElementById('payment-screen');
+    if (!payment || payment.style.display === 'none' || payment.style.display === '') return;
+    const { active } = await refreshSubscriptionStatus(userId, { silent: true });
+    if (active) {
+      stopPaymentWatcher();
+      notify('Payment confirmed — welcome aboard!', 'ok');
+      showAppScreen();
+      renderAll();
+    }
+  };
+
+  paymentWatchTimer = setInterval(check, 10000);
+  setTimeout(check, 1200);
+}
+
+window.checkPaymentStatusNow = async function checkPaymentStatusNow() {
+  const uid = currentUserId();
+  if (!uid) return notify('Please log in again.', 'warn');
+  notify('Checking payment status…', 'ok');
+  const { active, error } = await refreshSubscriptionStatus(uid, { silent: false });
+  if (active) {
+    stopPaymentWatcher();
+    notify('Payment confirmed — unlocking workspace.', 'ok');
+    showAppScreen();
+    renderAll();
+  } else if (!error) {
+    notify('Payment not confirmed yet. If you just paid, wait a moment and try again.', 'warn');
+  }
+};
+
+window.verifyPaymentReference = async function verifyPaymentReference() {
+  const uid = currentUserId();
+  const refEl = document.getElementById('paymentReferenceInput');
+  const reference = (refEl?.value || '').trim();
+  if (!uid) return notify('Please log in again.', 'warn');
+  if (!reference) return notify('Enter your Yoco payment reference or receipt number.', 'warn');
+
+  const endpoint = configMod.PAYMENT_VERIFY_ENDPOINT;
+  try {
+    if (endpoint) {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          user_id: uid,
+          email: state.user?.email || '',
+          reference,
+          orgName: state.company?.name || ''
+        })
+      });
+      const text = await res.text();
+      let data = {};
+      try { data = JSON.parse(text); } catch (_) {}
+      if (!res.ok || data.result === 'error') throw new Error(data.error || ('HTTP ' + res.status));
+      notify('Reference submitted for verification.', 'ok');
+    } else if (supabaseClient) {
+      const { error } = await supabaseClient.rpc('verify_payment_reference', {
+        p_user_id: uid,
+        p_reference: reference
+      });
+      if (error) throw error;
+      notify('Reference verified.', 'ok');
+    }
+
+    await refreshSubscriptionStatus(uid, { silent: false });
+    if (state.paymentStatus === 'paid') {
+      stopPaymentWatcher();
+      showAppScreen();
+      renderAll();
+    } else {
+      notify('Reference recorded, but payment is not active yet. Please wait for confirmation.', 'warn');
+    }
+  } catch (err) {
+    console.error('[verifyPaymentReference]', err);
+    notify('Verification failed: ' + err.message, 'warn');
+  }
+};
+
+// 6. Remote sync
 const DATA_KEYS = [
   'incomes','expenses','assets','invoices','quotes','bills',
   'products','employees','partners','suppliers','drawings',
@@ -200,13 +411,6 @@ async function loadRemoteData(userId) {
       if (profile.full_name) {
         state.user = Object.assign({}, state.user || {}, { name: profile.full_name, email: profile.email });
       }
-    }
-
-    const { data: subs } = await supabaseClient.from('subscriptions').select('*').eq('user_id', userId);
-    if (Array.isArray(subs) && subs.length) {
-      state.subscription = subs[0];
-      const st = (subs[0].status || '').toLowerCase();
-      state.paymentStatus = (st === 'active' || st === 'paid' || st === 'trialing') ? 'paid' : 'pending';
     }
 
     const { data: fin } = await supabaseClient.from('financial_data').select('*').eq('user_id', userId).maybeSingle();
@@ -303,7 +507,7 @@ async function saveRemoteData() {
   }
 }
 
-// 6. Auth
+// 7. Auth
 function switchAuthForm(mode) {
   const loginForm = document.getElementById('loginForm'), signupForm = document.getElementById('signupForm');
   const authTitle = document.getElementById('authTitle'), authSub = document.getElementById('authSub');
@@ -337,7 +541,7 @@ function updateUserChip() {
   if (profEmail) profEmail.value = state.user?.email || '';
 }
 
-// 7. Auth change handler
+// 8. Auth change handler
 async function handleAuthChange(event, session) {
   try {
     if (!session || !session.user) {
@@ -357,10 +561,12 @@ async function handleAuthChange(event, session) {
 
     loadLocalState();
     await loadRemoteData(u.id);
+
+    const subStatus = await refreshSubscriptionStatus(u.id, { createIfMissing: true });
+
     updateUserChip();
 
-    const st = (state.subscription?.status || '').toLowerCase();
-    const isPaid = state.paymentStatus === 'paid' || st === 'active' || st === 'paid' || st === 'trialing';
+    const isPaid = subStatus.active;
     const isLocalDemo = localStorage.getItem('viewport_demo_mode') === '1';
 
     if (!isPaid && !isLocalDemo) {
@@ -377,18 +583,31 @@ async function handleAuthChange(event, session) {
   }
 }
 
-// 8. Globals
+// 9. Globals
 window.logout = async function logout() {
+  stopPaymentWatcher();
   try { await supabaseClient?.auth?.signOut(); } catch (_) {}
   state.user = null;
   state.ownerId = null;
   localStorage.removeItem('viewport_demo_mode');
+  localStorage.removeItem('viewport_payment_started_at');
+  localStorage.removeItem('viewport_payment_user_id');
   showLandingScreen();
 };
 
 window.enterDemoWorkspace = function enterDemoWorkspace() {
+  stopPaymentWatcher();
   localStorage.setItem('viewport_demo_mode', '1');
   state.ownerId = 'local';
+  state.paymentStatus = 'paid';
+  state.subscription = normalizeSubscription({
+    plan: 'annual',
+    amount: configMod.PLAN_PRICE || 4850,
+    status: 'active',
+    start_date: todayISO(),
+    end_date: addMonthsToDate(new Date(), configMod.PLAN_MONTHS || 12)?.toISOString().slice(0, 10),
+    reference: 'demo'
+  });
   showAppScreen();
   ensureStateShape();
   renderAll();
@@ -397,8 +616,34 @@ window.enterDemoWorkspace = function enterDemoWorkspace() {
 
 window.redirectToYoco = function redirectToYoco(event) {
   event?.preventDefault?.();
-  window.open('https://pay.yoco.com/your-payment-link', '_blank', 'noopener');
+  const uid = currentUserId();
+  const baseLink = configMod.YOCO_PAYMENT_LINK || 'https://pay.yoco.com/your-payment-link';
+  const email = state.user?.email || '';
+
+  try {
+    localStorage.setItem('viewport_payment_started_at', new Date().toISOString());
+    if (uid) localStorage.setItem('viewport_payment_user_id', uid);
+  } catch (_) {}
+
+  if (!baseLink || baseLink.includes('your-payment-link')) {
+    notify('Yoco payment link is not configured in config.js (YOCO_PAYMENT_LINK).', 'warn');
+  }
+
+  let finalUrl = baseLink;
+  try {
+    const u = new URL(baseLink);
+    if (uid) u.searchParams.set('reference', uid);
+    if (email) u.searchParams.set('email', email);
+    finalUrl = u.toString();
+  } catch (_) {}
+
+  window.open(finalUrl, '_blank', 'noopener');
+  const statusEl = document.getElementById('paymentStatusText');
+  if (statusEl) {
+    statusEl.textContent = 'Checkout opened in a new tab. Complete your payment, then return here — access unlocks automatically within ~10 seconds (or click "Check payment status").';
+  }
   notify('Opening Yoco checkout…', 'ok');
+  startPaymentWatcher(uid);
 };
 
 window.printPayslips = (empId) => printPayslips(empId);
@@ -442,7 +687,7 @@ window.clearAuditLog = function clearAuditLog() {
   notify('Audit log cleared', 'ok');
 };
 
-// 9. CSV Import
+// 10. CSV Import
 let parsedCsvRows = [], parsedCsvHeaders = [];
 window.handleCsvUpload = function handleCsvUpload(event) {
   const file = event?.target?.files?.[0];
@@ -524,7 +769,7 @@ window.processImport = () => {
   notify(`Imported ${imported} transaction(s)`, 'ok');
 };
 
-// 10. File download & CSV
+// 11. File download & CSV
 function downloadFile(filename, content, mime = 'text/plain') {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
@@ -541,7 +786,7 @@ function toCsv(rows) {
   return rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
 }
 
-// 11. Period & theme
+// 12. Period & theme
 function bindPeriodControls() {
   const preset = document.getElementById('periodPreset');
   preset?.addEventListener('change', () => {
@@ -584,7 +829,7 @@ function bindThemeControls() {
   });
 }
 
-// 12. Auth controls
+// 13. Auth controls
 function bindAuthControls() {
   document.querySelectorAll('[data-auth]').forEach(btn =>
     btn.addEventListener('click', (e) => {
@@ -663,7 +908,7 @@ function bindAuthControls() {
       persistState();
       if (data.session) await handleAuthChange('SIGNED_IN', data.session);
       else {
-        showAuthAlert('Account created. Check your email to confirm.', '✅');
+        showAuthAlert('Account created. Check your email to confirm, then log in.', '✅');
         switchAuthForm('login');
       }
     } catch (err) {
@@ -672,9 +917,8 @@ function bindAuthControls() {
   });
 }
 
-// 13. App controls + ALL Print/Export/Record buttons
+// 14. App controls + ALL Print/Export/Record buttons
 function bindAppControls() {
-  // Tabs
   const tabs = document.getElementById('tabs');
   tabs?.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-view]');
@@ -688,7 +932,6 @@ function bindAppControls() {
   document.getElementById('btnLogout')?.addEventListener('click', () => window.logout());
   document.getElementById('btnPrint')?.addEventListener('click', () => printAfsPack());
 
-  // Data-print buttons
   document.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-print]');
     if (!btn) return;
@@ -706,7 +949,6 @@ function bindAppControls() {
     map[btn.dataset.print]?.();
   });
 
-  // Direct Print & Export button bindings
   document.getElementById('btnPrintAfs')?.addEventListener('click', () => printAfsPack());
   document.getElementById('btnVatPrint')?.addEventListener('click', () => printVat201());
   document.getElementById('btnEmpPrint')?.addEventListener('click', () => printEmp201());
@@ -750,7 +992,6 @@ function bindAppControls() {
     downloadFile('uif_declaration.csv', toCsv(rows), 'text/csv');
   });
 
-  // Export filing register
   document.getElementById('btnExportFilings')?.addEventListener('click', () => {
     const rows = [
       ['Type', 'Period', 'Due Date', 'Amount', 'Status', 'Payment Ref'],
@@ -773,7 +1014,6 @@ function bindAppControls() {
     printHtml(html);
   });
 
-  // Export JSON packages
   document.getElementById('btnExportEfiling')?.addEventListener('click', () => {
     const r = getPeriodRange();
     downloadFile('efiling_package.json', JSON.stringify({
@@ -814,7 +1054,6 @@ function bindAppControls() {
     downloadFile('viewport_workbook.json', JSON.stringify(state, null, 2), 'application/json');
   });
 
-  // Record filing buttons
   const addFilingFromComputation = (type, period, amount) => {
     state.filings = state.filings || [];
     state.filings.push({
@@ -849,7 +1088,6 @@ function bindAppControls() {
     addFilingFromComputation('COIDA_ROE', roe?.from + ' to ' + roe?.to, roe?.totalEarnings || 0);
   });
 
-  // Invoice / Quote / Payslip / Filing row print
   document.addEventListener('click', (e) => {
     const invBtn = e.target.closest('[data-print-inv]');
     if (invBtn) return printInvoice(invBtn.dataset.printInv);
@@ -864,7 +1102,6 @@ function bindAppControls() {
     }
   });
 
-  // Deletes
   document.addEventListener('click', (e) => {
     const del = e.target.closest('[data-del-income],[data-del-expense],[data-del-inv],[data-del-quote],[data-del-bill],[data-del-product],[data-del-emp],[data-del-asset],[data-del-partner],[data-del-supplier],[data-del-drawing],[data-filing-del]');
     if (!del) return;
@@ -889,7 +1126,6 @@ function bindAppControls() {
     refreshUI();
   });
 
-  // Mark paid
   document.addEventListener('click', (e) => {
     const paid = e.target.closest('[data-paid-inv],[data-paid-bill],[data-filing-pay]');
     if (!paid) return;
@@ -908,7 +1144,6 @@ function bindAppControls() {
     refreshUI();
   });
 
-  // Standard forms
   const bindForm = (id, handler, activityAction) => {
     const form = document.getElementById(id);
     if (!form) return;
@@ -1022,7 +1257,6 @@ function bindAppControls() {
     refreshUI();
     inviteForm.reset();
 
-    // Build complete subject/body/htmlBody so the email is never blank
     const subject = `Invitation to join ${orgName}`;
     const body =
       `Hello,\n\n` +
@@ -1040,7 +1274,6 @@ function bindAppControls() {
         `<p style="color:#64748b;font-size:12px;margin-top:24px;">If you were not expecting this invitation, you can safely ignore this email.</p>` +
       `</div>`;
 
-    // Send invitation email via Google Apps Script endpoint
     try {
       const payload = {
         action: 'invite',
@@ -1066,7 +1299,6 @@ function bindAppControls() {
       const endpoint = configMod.INVITE_MAIL_ENDPOINT;
       if (!endpoint) throw new Error('INVITE_MAIL_ENDPOINT is not configured in config.js');
 
-      // Use text/plain to avoid CORS preflight with Google Apps Script
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -1088,7 +1320,6 @@ function bindAppControls() {
     }
   });
 
-  // Add buttons
   document.getElementById('btnAddProduct')?.addEventListener('click', () => {
     state.products.push({ id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()), name: 'New Product', sku: '', qty: 0, cost: 0, price: 0 });
     persistState(); saveRemoteData(); refreshUI();
@@ -1115,7 +1346,6 @@ function bindAppControls() {
     persistState(); saveRemoteData(); refreshUI();
   });
 
-  // Inline edits
   document.addEventListener('change', (e) => {
     const el = e.target, tr = el.closest?.('tr');
     if (!tr || !el.dataset) return;
@@ -1147,7 +1377,6 @@ function bindAppControls() {
     refreshUI();
   });
 
-  // Settings inputs
   document.addEventListener('change', (e) => {
     const el = e.target;
     if (!el.dataset?.setting) return;
@@ -1176,7 +1405,29 @@ function bindAppControls() {
   document.getElementById('btnDemo')?.addEventListener('click', () => window.enterDemoWorkspace());
 }
 
-// 14. Clock & year
+// 15. Payment return listeners (focus / visibility)
+function bindPaymentReturnListeners() {
+  const checkIfOnPaymentScreen = async () => {
+    const ps = document.getElementById('payment-screen');
+    if (!ps || ps.style.display !== 'flex') return;
+    const uid = currentUserId();
+    if (!uid) return;
+    const { active } = await refreshSubscriptionStatus(uid, { silent: true });
+    if (active) {
+      stopPaymentWatcher();
+      notify('Payment confirmed — welcome aboard!', 'ok');
+      showAppScreen();
+      renderAll();
+    }
+  };
+
+  window.addEventListener('focus', () => { checkIfOnPaymentScreen(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') checkIfOnPaymentScreen();
+  });
+}
+
+// 16. Clock & year
 function startClock() {
   const el = document.getElementById('liveClock');
   if (!el) return;
@@ -1193,7 +1444,7 @@ function setFootYear() {
   if (y) y.textContent = String(new Date().getFullYear());
 }
 
-// 15. Init
+// 17. Init
 async function init() {
   try {
     ensureStateShape();
@@ -1204,6 +1455,7 @@ async function init() {
     bindThemeControls();
     bindAuthControls();
     bindAppControls();
+    bindPaymentReturnListeners();
 
     if (!supabaseClient || !supabaseClient.auth) {
       console.warn('[init] Supabase client missing — local mode.');
@@ -1224,6 +1476,7 @@ async function init() {
       await handleAuthChange('INITIAL_SESSION', sessionResult.data.session);
     } else if (localStorage.getItem('viewport_demo_mode') === '1') {
       state.ownerId = 'local';
+      state.paymentStatus = 'paid';
       showAppScreen();
       renderAll();
     } else {
