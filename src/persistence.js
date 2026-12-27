@@ -24,7 +24,7 @@ let profileSaveTimer = null;
 const DATA_ARRAY_KEYS = [
   'incomes', 'expenses', 'assets', 'invoices', 'quotes', 'bills',
   'products', 'employees', 'partners', 'suppliers', 'drawings',
-  'filings', 'audit'
+  'filings', 'audit', 'team'
 ];
 
 /**
@@ -117,10 +117,10 @@ export function saveState(partial) {
       suppliers: state.suppliers || [],
       drawings: state.drawings || [],
       filings: state.filings || [],
-      audit: state.audit || []
+      audit: state.audit || [],
+      team: state.team || []
     };
 
-    // Full payload: supports BOTH app.js (`data` JSONB) and persistence.js (flat columns)
     const fullPayload = {
       user_id: uid,
       data: snapshot,
@@ -140,7 +140,6 @@ export function saveState(partial) {
       updated_at: new Date().toISOString()
     };
 
-    // Minimal payload: only `data` JSONB column (app.js schema)
     const dataOnlyPayload = {
       user_id: uid,
       data: snapshot,
@@ -152,7 +151,6 @@ export function saveState(partial) {
         .from('financial_data')
         .upsert(fullPayload, { onConflict: 'user_id' });
 
-      // If DB is missing some flat columns, fall back to JSONB-only upsert
       if (error && (error.code === 'PGRST204' || /column/i.test(error.message || ''))) {
         const retry = await sb
           .from('financial_data')
@@ -212,7 +210,6 @@ export function recordActivity(action, details) {
     });
     if (state.audit.length > 300) state.audit.length = 300;
 
-    // Save audit trail locally and sync to financial_data
     saveLocal();
     saveState();
 
@@ -220,7 +217,6 @@ export function recordActivity(action, details) {
       try { rerenderAudit(); } catch (_) {}
     }
 
-    // Optional separate audit_logs table insert (silently ignored if table/policy absent)
     getSupabase().then(async (sb) => {
       if (sb && wsId && actorId) {
         try {
