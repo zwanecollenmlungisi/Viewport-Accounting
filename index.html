@@ -138,12 +138,6 @@
           <div class="step"><h3>Create your account</h3><p>Add your organization name, choose your entity type (Company, NPO, FSP), and you're in.</p></div>
           <div class="step"><h3>Capture your transactions</h3><p>Log income, expenses, assets, partners, suppliers and staff. Type straight into the cells.</p></div>
           <div class="step"><h3>Review and print</h3><p>Check the dashboard and tracking views, then print a full financial report with statements, registers, and tax summaries.</p></div>
-          <button id="themeToggle" class="theme-toggle" type="button" aria-label="Switch theme">◐</button>
-          <div class="seg" id="themeSeg" role="group" aria-label="Theme">
-            <button type="button" data-theme-set="light">☀ Light</button>
-            <button type="button" data-theme-set="dark">☾ Dark</button>
-            <button type="button" data-theme-set="system">◐ Auto</button>
-          </div>
         </div>
       </div>
     </section>
@@ -540,6 +534,7 @@
           <label>Amount (R)<input type="number" name="amount" step="0.01" min="0" required></label>
           <button class="btn primary" type="submit">+ Create Invoice</button>
         </form>
+        <p class="muted" style="margin:12px 0 0;">Banking details set under <b>Settings → Banking Details</b> are automatically printed on every invoice.</p>
       </div>
       <div class="card">
         <h3>Debtors / Invoices</h3>
@@ -556,9 +551,10 @@
           <label>Client Name<input name="client" placeholder="Client (Pty) Ltd" required></label>
           <label>Date<input type="date" name="date" required></label>
           <label>Valid Until<input type="date" name="dueDate" required></label>
-          <label>Amount (R)<input type="number" name="amount" step="0.01" min="0" required></label>
+          <label>Amount (R)<input name="amount" type="number" step="0.01" min="0" required></label>
           <button class="btn primary" type="submit">+ Create Quote</button>
         </form>
+        <p class="muted" style="margin:12px 0 0;">Banking details set under <b>Settings → Banking Details</b> are automatically printed on every quote.</p>
       </div>
       <div class="card">
         <h3>Quotes &amp; Estimates</h3>
@@ -875,23 +871,21 @@
     </section>
 
     <section id="view-settings" class="view">
-      <section id="view-settings" class="view">
-  <div class="card">
-    <h3>Appearance</h3>
-    <p class="muted" style="margin:0 0 14px;">Choose how Viewport Accounting Tool looks on this device.</p>
-    <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
-      <button id="themeToggle" class="theme-toggle" type="button" aria-label="Switch theme">◐</button>
-      <div class="seg" id="themeSeg" role="group" aria-label="Theme">
-        <button type="button" data-theme-set="light">☀ Light</button>
-        <button type="button" data-theme-set="dark">☾ Dark</button>
-        <button type="button" data-theme-set="system">◐ Auto</button>
+      <!-- ===== APPEARANCE (theme controls moved here from landing page) ===== -->
+      <div class="card" id="appearanceCard">
+        <h3>Appearance</h3>
+        <p class="muted" style="margin:0 0 14px;">Choose how Viewport Accounting Tool looks on this device.</p>
+        <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+          <button id="themeToggle" class="theme-toggle" type="button" aria-label="Switch theme">◐</button>
+          <div class="seg" id="themeSeg" role="group" aria-label="Theme">
+            <button type="button" data-theme-set="light">☀ Light</button>
+            <button type="button" data-theme-set="dark">☾ Dark</button>
+            <button type="button" data-theme-set="system">◐ Auto</button>
+          </div>
+        </div>
       </div>
-    </div>
-  </div>
 
-  <div class="card">
-    <h3>Company details <span class="muted">(used on printed reports)</span></h3>
-    ...
+      <!-- ===== COMPANY DETAILS (banking fields removed → own card below) ===== -->
       <div class="card">
         <h3>Company details <span class="muted">(used on printed reports)</span></h3>
         <div class="form-grid">
@@ -908,21 +902,6 @@
               <option value="trust">Trust</option>
               <option value="financial">Financial Services (NCR / FSP)</option>
             </select>
-          </label>
-          <label>Bank Name
-            <input data-setting="company.bankName" placeholder="e.g. FNB / Capitec / Standard Bank">
-          </label>
-          <label>Bank Account Name
-            <input data-setting="company.bankAccountName" placeholder="Account holder name">
-          </label>
-          <label>Bank Account Number
-            <input data-setting="company.bankAccountNo" placeholder="e.g. 1234567890">
-          </label>
-          <label>Branch Code
-            <input data-setting="company.bankBranchCode" placeholder="e.g. 250655">
-          </label>
-          <label>Branch Name
-            <input data-setting="company.bankBranchName" placeholder="e.g. Sandton">
           </label>
           <label>EMIS Number <span class="muted">(Schools)</span>
             <input data-setting="company.emisNo" placeholder="e.g. 912345678">
@@ -961,6 +940,35 @@
           <label>Phone<input data-setting="company.phone" placeholder="+27 11 000 0000"></label>
           <label>Email<input data-setting="company.email" placeholder="hello@company.co.za"></label>
           <label>Currency symbol<input data-setting="company.currency" placeholder="R"></label>
+        </div>
+      </div>
+
+      <!-- ===== BANKING DETAILS (new standalone section) ===== -->
+      <div class="card" id="bankingCard">
+        <h3>Banking Details <span class="muted">(printed on invoices &amp; quotes)</span></h3>
+        <p class="muted" style="margin:0 0 14px;">These details appear automatically at the bottom of every printed invoice and quote so clients know where to pay.</p>
+        <div class="form-grid">
+          <label>Bank Name
+            <input data-setting="company.bankName" placeholder="e.g. FNB / Capitec / Standard Bank">
+          </label>
+          <label>Bank Account Name
+            <input data-setting="company.bankAccountName" placeholder="Account holder name">
+          </label>
+          <label>Bank Account Number
+            <input data-setting="company.bankAccountNo" placeholder="e.g. 1234567890">
+          </label>
+          <label>Branch Code
+            <input data-setting="company.bankBranchCode" placeholder="e.g. 250655">
+          </label>
+          <label>Branch Name
+            <input data-setting="company.bankBranchName" placeholder="e.g. Sandton">
+          </label>
+          <label>Account Type
+            <input data-setting="company.bankAccountType" placeholder="e.g. Cheque / Savings / Business">
+          </label>
+          <label style="grid-column: 1 / -1;">Payment Reference / Notes
+            <input data-setting="company.bankPaymentNote" placeholder="e.g. Please use your invoice number as the payment reference">
+          </label>
         </div>
       </div>
 
