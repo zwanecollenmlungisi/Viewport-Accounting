@@ -613,36 +613,49 @@ window.enterDemoWorkspace = function enterDemoWorkspace() {
   notify('Demo workspace activated', 'ok');
 };
 
-window.redirectToYoco = function redirectToYoco(event) {
+window.redirectToYoco = async function redirectToYoco(event, btn) {
   event?.preventDefault?.();
-  const uid = currentUserId();
-  const baseLink = configMod.YOCO_PAYMENT_LINK || 'https://pay.yoco.com/your-payment-link';
-  const email = state.user?.email || '';
-
-  try {
-    localStorage.setItem('viewport_payment_started_at', new Date().toISOString());
-    if (uid) localStorage.setItem('viewport_payment_user_id', uid);
-  } catch (_) {}
-
-  if (!baseLink || baseLink.includes('your-payment-link')) {
-    notify('Yoco payment link is not configured in config.js (YOCO_PAYMENT_LINK).', 'warn');
+  const button = btn || event?.currentTarget || event?.target;
+  if (button?.disabled) return;
+  if (button) {
+    button.disabled = true;
+    button.dataset.originalText = button.textContent;
+    button.textContent = 'Redirecting…';
   }
-
-  let finalUrl = baseLink;
   try {
-    const u = new URL(baseLink);
-    if (uid) u.searchParams.set('reference', uid);
-    if (email) u.searchParams.set('email', email);
-    finalUrl = u.toString();
-  } catch (_) {}
-
-  window.open(finalUrl, '_blank', 'noopener');
-  const statusEl = document.getElementById('paymentStatusText');
-  if (statusEl) {
-    statusEl.textContent = 'Checkout opened in a new tab. Complete your payment, then return here — access unlocks automatically within ~10 seconds (or click "Check payment status").';
+    if (!supabaseClient) {
+      notify('Supabase not configured.', 'warn');
+      return;
+    }
+    const { data: { session } } = await supabaseClient.auth.getSession();
+    if (!session?.access_token) {
+      notify('Please log in again.', 'warn');
+      return;
+    }
+    const res = await fetch(configMod.YOCO_CHECKOUT_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'apikey': configMod.SUPABASE_ANON_KEY,
+        'Authorization': `Bearer ${session.access_token}`
+      },
+      body: JSON.stringify({ userId: state.user?.id })
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok || !result.redirectUrl) {
+      throw new Error(result.error || result.message || `Checkout failed (HTTP ${res.status})`);
+    }
+    // Full-page redirect (cleaner than popup for Yoco Checkout)
+    window.location.href = result.redirectUrl;
+  } catch (err) {
+    console.error('[redirectToYoco]', err);
+    notify('Could not start Yoco checkout: ' + err.message, 'warn');
+  } finally {
+    if (button) {
+      button.disabled = false;
+      if (button.dataset.originalText) button.textContent = button.dataset.originalText;
+    }
   }
-  notify('Opening Yoco checkout…', 'ok');
-  startPaymentWatcher(uid);
 };
 
 window.printPayslips = (empId) => printPayslips(empId);
