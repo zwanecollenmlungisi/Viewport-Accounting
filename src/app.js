@@ -266,8 +266,7 @@ async function refreshSubscriptionStatus(userId, opts = {}) {
           user_id: userId,
           plan: 'annual',
           amount: configMod.PLAN_PRICE || 4850,
-          status: 'pending',
-          reference: userId
+          status: 'pending'
         })
         .select('*')
         .maybeSingle();
