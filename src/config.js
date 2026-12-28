@@ -10,13 +10,18 @@ export const PLAN_MONTHS = 12;
 export const REMEMBER_KEY = 'sbz-remember';
 export const NB = '\u00A0';
 
-export const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+let _supabaseClient = null;
+if (typeof window !== 'undefined' && window.supabase && typeof window.supabase.createClient === 'function') {
+  _supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+}
+export const supabase = _supabaseClient;
 
-// Yoco payment configuration
-export const YOCO_PAYMENT_LINK = 'https://maqcalckhcancgbwqzhh.supabase.co/functions/v1/yoco-create-checkout';
+// Yoco Checkout is created securely via Supabase Edge Function (recommended)
+export const YOCO_CHECKOUT_ENDPOINT = `${SUPABASE_URL}/functions/v1/yoco-create-checkout`;
 
-// Optional endpoint to verify a payment reference or receive webhook.
-// Leave blank if you use the Supabase Edge Function webhook (recommended).
+// Only used if you explicitly want a static Yoco Payment Page instead of Checkout API
+export const YOCO_PAYMENT_LINK = '';
+
 export const PAYMENT_VERIFY_ENDPOINT = '';
 
 export const INVITE_MAIL_ENDPOINT = 'https://script.google.com/macros/s/AKfycbwMtKCdlYLyQWoZ416BYoc6eVRxCLSqFtMLcxEvyimDbPxoFMGAUsKiVmmzYFyMDOfndw/exec';
