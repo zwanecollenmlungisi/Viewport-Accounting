@@ -22,7 +22,7 @@ export const YOCO_CHECKOUT_ENDPOINT = `${SUPABASE_URL}/functions/v1/yoco-create-
 // Only used if you explicitly want a static Yoco Payment Page instead of Checkout API
 export const YOCO_PAYMENT_LINK = '';
 
-export const PAYMENT_VERIFY_ENDPOINT = '';
+export const PAYMENT_VERIFY_ENDPOINT = 'https://maqcalckhcancgbwqzhh.supabase.co/functions/v1/yoco-create-checkout';
 
 export const INVITE_MAIL_ENDPOINT = 'https://script.google.com/macros/s/AKfycbwMtKCdlYLyQWoZ416BYoc6eVRxCLSqFtMLcxEvyimDbPxoFMGAUsKiVmmzYFyMDOfndw/exec';
 export const APP_URL = window.location.origin + window.location.pathname.replace(/[^/]*$/, '');
