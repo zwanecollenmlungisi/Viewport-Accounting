@@ -9,6 +9,27 @@ import { state } from './state.js';
 import * as configMod from './config.js';
 import * as persistenceMod from './persistence.js';
 import * as runtimeMod from './runtime.js';
+// Import the supabase client you already created
+import { supabase } from './config.js';
+
+async function createYocoCheckout() {
+  const { data, error } = await supabase.functions.invoke('yoco-create-checkout', {
+    body: { 
+      // Add any data your function expects here
+      // e.g., reference: 'your-reference-id', amount: 4850 
+    }
+  });
+
+  if (error) {
+    console.error('Error calling function:', error);
+    return;
+  }
+
+  // Use the response data (which should contain the Yoco payment link)
+  console.log(data);
+}
+
+createYocoCheckout();
 import {
   money, money0, getTerm, totalsForRange, cashUpTo, computePenalty, filingStatus,
   penaltyExposure, FILING_TYPES, computeVat201, computeEmp201, computeIrp6, computeUif, computeRoe,
