@@ -1,5 +1,6 @@
 /* =====================================================================
    Viewport Accounting Tool — Complete Self-Contained Application
+   Rewritten with full event binding, Yoco fix, and cloud upsert
    ===================================================================== */
 (function () {
   'use strict';
@@ -276,6 +277,7 @@
   function saveLocal() {
     try { localStorage.setItem('viewport_state_v1', JSON.stringify(state)); } catch {}
   }
+
   function saveState(partial) {
     if (partial) Object.assign(state, partial);
     saveLocal();
@@ -284,16 +286,27 @@
       const sb = await getSupabase();
       if (!sb || !currentUser || !state.ownerId || state.ownerId === 'local') return;
       try {
-        await sb.from('financial_data').update({
-          incomes: state.incomes, expenses: state.expenses, assets: state.assets,
-          invoices: state.invoices, quotes: state.quotes, bills: state.bills,
-          products: state.products, employees: state.employees, partners: state.partners,
-          suppliers: state.suppliers, drawings: state.drawings,
-          filings: state.filings, audit: state.audit
-        }).eq('user_id', state.ownerId);
+        // Use upsert so new signups get a row inserted.
+        await sb.from('financial_data').upsert({
+          user_id: state.ownerId,
+          incomes: state.incomes,
+          expenses: state.expenses,
+          assets: state.assets,
+          invoices: state.invoices,
+          quotes: state.quotes,
+          bills: state.bills,
+          products: state.products,
+          employees: state.employees,
+          partners: state.partners,
+          suppliers: state.suppliers,
+          drawings: state.drawings,
+          filings: state.filings,
+          audit: state.audit
+        }, { onConflict: 'user_id' });
       } catch (e) { console.warn('Cloud save skipped:', e); }
     }, 600);
   }
+
   function logAudit(action, details = '') {
     if (!state) return;
     state.audit = state.audit || [];
@@ -319,6 +332,7 @@
     }
     return { from, to };
   }
+
   function syncPeriodInputs() {
     const preset = $('#periodPreset')?.value;
     if (preset !== 'custom') {
@@ -327,6 +341,7 @@
       if ($('#periodTo')) $('#periodTo').value = to;
     }
   }
+
   function filterRange(list, from, to) {
     return (list || []).filter(x => !x.date || (x.date >= from && x.date <= to));
   }
@@ -990,6 +1005,15 @@
         state.company.name = biz || state.company.name;
         state.company.orgType = orgType;
         state.ownerId = currentUser.id;
+        // Ensure profile row exists (best-effort)
+        try {
+          await sb.from('profiles').upsert({
+            id: currentUser.id,
+            full_name: name,
+            company_name: biz,
+            org_type: orgType
+          }, { onConflict: 'id' });
+        } catch (profileErr) { console.warn('Profile upsert skipped:', profileErr); }
         enterApp();
       } else {
         const { data, error } = await sb.auth.signInWithPassword({ email, password: pw });
@@ -1045,14 +1069,17 @@
   async function doLogout() {
     try { const sb = await getSupabase(); if (sb) await sb.auth.signOut(); } catch {}
     currentUser = null; state = null;
+    // Clear local cache so the next user does not see previous data
+    try { localStorage.removeItem('viewport_state_v1'); } catch {}
     showLanding();
   }
 
   /* FIXED YOCO REDIRECT */
-  window.redirectToYoco = async function redirectToYoco(event) {
+  window.redirectToYoco = async function redirectToYoco(event, btn) {
     event?.preventDefault?.();
-    const btn = event?.currentTarget || event?.target;
-    if (btn) btn.disabled = true;
+    const button = btn || event?.currentTarget || event?.target;
+    if (button && button.disabled) return;
+    if (button) { button.disabled = true; button.dataset.originalText = button.textContent; button.textContent = 'Redirecting…'; }
     try {
       const sb = await getSupabase();
       if (!sb || !currentUser || currentUser.id === 'local') {
@@ -1082,7 +1109,7 @@
       console.error('[redirectToYoco]', err);
       alert('Could not start Yoco checkout: ' + err.message);
     } finally {
-      if (btn) btn.disabled = false;
+      if (button) { button.disabled = false; if (button.dataset.originalText) button.textContent = button.dataset.originalText; }
     }
   };
 
@@ -1161,7 +1188,7 @@
   }
   function clearAuditLog() { state.audit = []; saveState(); renderSettings(); }
 
-  /* -------------------- EVENT LISTENERS -------------------- */
+  /* -------------------- EVENT BINDINGS (COMPLETE) -------------------- */
   function bindEvents() {
     $('#lBurger')?.addEventListener('click', () => $('#lMobile').classList.toggle('open'));
     $$('[data-auth]').forEach(b => b.addEventListener('click', () => showAuth(b.dataset.auth)));
@@ -1194,11 +1221,12 @@
     $('#btnPrint')?.addEventListener('click', printReport);
     $('#btnLogout')?.addEventListener('click', doLogout);
 
-    // Bind pay buttons
+    // ---- Yoco pay buttons (delegated) ----
     document.addEventListener('click', e => {
       const payBtn = e.target.closest('[data-pay], #btnPay, .btn-pay');
       if (payBtn) {
-        window.redirectToYoco(e);
+        e.preventDefault();
+        window.redirectToYoco(e, payBtn);
       }
     });
 
@@ -1209,6 +1237,7 @@
       renderAll();
     }));
 
+    // ---- Form submissions ----
     $('#formIncome')?.addEventListener('submit', e => {
       e.preventDefault(); const fd = new FormData(e.target);
       state.incomes.push({ id: uid(), date: fd.get('date'), desc: fd.get('desc'), category: fd.get('category'), amount: num(fd.get('amount')), vatCode: fd.get('vatCode'), method: fd.get('method') });
@@ -1234,118 +1263,192 @@
       state.bills.push({ id: uid(), billNo: fd.get('billNo'), supplier: fd.get('supplier'), category: fd.get('category'), date: fd.get('date'), dueDate: fd.get('dueDate'), amount: num(fd.get('amount')), paid: false });
       saveState(); e.target.reset(); renderAll();
     });
+    $('#formProduct')?.addEventListener('submit', e => {
+      e.preventDefault(); const fd = new FormData(e.target);
+      state.products.push({ id: uid(), name: fd.get('name'), sku: fd.get('sku'), qty: num(fd.get('qty')), cost: num(fd.get('cost')), price: num(fd.get('price')) });
+      saveState(); e.target.reset(); renderAll();
+    });
+    // ---- ADD EMPLOYEE (this was missing) ----
+    $('#formEmployee')?.addEventListener('submit', e => {
+      e.preventDefault(); const fd = new FormData(e.target);
+      state.employees.push({
+        id: uid(),
+        name: fd.get('name'),
+        idNo: fd.get('idNo'),
+        role: fd.get('role'),
+        gross: num(fd.get('gross')),
+        isDirector: fd.get('isDirector') === 'on'
+      });
+      saveState(); e.target.reset(); renderAll();
+    });
+    $('#formPartner')?.addEventListener('submit', e => {
+      e.preventDefault(); const fd = new FormData(e.target);
+      state.partners.push({ id: uid(), name: fd.get('name'), share: num(fd.get('share')), contribution: num(fd.get('contribution')), agreement: fd.get('agreement') });
+      saveState(); e.target.reset(); renderAll();
+    });
+    $('#formSupplier')?.addEventListener('submit', e => {
+      e.preventDefault(); const fd = new FormData(e.target);
+      state.suppliers.push({ id: uid(), name: fd.get('name'), category: fd.get('category'), contact: fd.get('contact'), terms: fd.get('terms') });
+      saveState(); e.target.reset(); renderAll();
+    });
+    $('#formDrawing')?.addEventListener('submit', e => {
+      e.preventDefault(); const fd = new FormData(e.target);
+      state.drawings.push({ id: uid(), partner: fd.get('partner'), date: fd.get('date'), type: fd.get('type') || 'Drawing', amount: num(fd.get('amount')) });
+      saveState(); e.target.reset(); renderAll();
+    });
     $('#formAsset')?.addEventListener('submit', e => {
       e.preventDefault(); const fd = new FormData(e.target);
-      state.assets.push({ id: uid(), name: fd.get('name'), category: fd.get('category'), date: fd.get('date'), cost: num(fd.get('cost')), life: num(fd.get('life')) || 5, salvage: num(fd.get('salvage')) });
-      saveState(); e.target.reset(); if (e.target.date) e.target.date.value = todayISO(); renderAll();
+      state.assets.push({ id: uid(), name: fd.get('name'), category: fd.get('category'), date: fd.get('date'), cost: num(fd.get('cost')), life: num(fd.get('life')), salvage: num(fd.get('salvage')) });
+      saveState(); e.target.reset(); renderAll();
+    });
+    $('#formFiling')?.addEventListener('submit', e => {
+      e.preventDefault(); const fd = new FormData(e.target);
+      const type = fd.get('type');
+      const period = fd.get('period');
+      const dueDate = FILING_TYPES[type]?.due ? FILING_TYPES[type].due(period) : fd.get('dueDate');
+      state.filings.push({ id: uid(), type, period, dueDate, amount: num(fd.get('amount')), status: 'submitted', submittedAt: todayISO(), submittedBy: currentUser?.name || 'User' });
+      saveState(); e.target.reset(); renderAll();
     });
 
-    $('#btnAddProduct')?.addEventListener('click', () => { state.products.push({ id: uid(), name: '', sku: '', qty: 0, cost: 0, price: 0 }); saveState(); renderAll(); });
-    $('#btnAddEmp')?.addEventListener('click', () => { state.employees.push({ id: uid(), name: '', idNo: '', role: '', gross: 0, isDirector: false }); saveState(); renderAll(); });
-    $('#btnAddPartner')?.addEventListener('click', () => { state.partners.push({ id: uid(), name: '', share: 0, contribution: 0, agreement: '' }); saveState(); renderAll(); });
-    $('#btnAddSupplier')?.addEventListener('click', () => { state.suppliers.push({ id: uid(), name: '', category: '', contact: '', terms: '' }); saveState(); renderAll(); });
-    $('#btnAddDrawing')?.addEventListener('click', () => { state.drawings.push({ id: uid(), partner: '', date: todayISO(), amount: 0, type: 'Drawing' }); saveState(); renderAll(); });
+    // ---- GLOBAL DELETE / MARK-PAID / INLINE EDIT / SETTINGS (delegated) ----
+    document.addEventListener('click', e => {
+      const delIncome = e.target.closest('[data-del-income]');
+      if (delIncome) { state.incomes = state.incomes.filter(x => x.id !== delIncome.dataset.delIncome); saveState(); renderAll(); return; }
+      const delExpense = e.target.closest('[data-del-expense]');
+      if (delExpense) { state.expenses = state.expenses.filter(x => x.id !== delExpense.dataset.delExpense); saveState(); renderAll(); return; }
+      const delInv = e.target.closest('[data-del-inv]');
+      if (delInv) { state.invoices = state.invoices.filter(x => x.id !== delInv.dataset.delInv); saveState(); renderAll(); return; }
+      const delQuote = e.target.closest('[data-del-quote]');
+      if (delQuote) { state.quotes = state.quotes.filter(x => x.id !== delQuote.dataset.delQuote); saveState(); renderAll(); return; }
+      const delBill = e.target.closest('[data-del-bill]');
+      if (delBill) { state.bills = state.bills.filter(x => x.id !== delBill.dataset.delBill); saveState(); renderAll(); return; }
+      const delProduct = e.target.closest('[data-del-product]');
+      if (delProduct) { state.products = state.products.filter(x => x.id !== delProduct.dataset.delProduct); saveState(); renderAll(); return; }
+      const delEmp = e.target.closest('[data-del-emp]');
+      if (delEmp) { state.employees = state.employees.filter(x => x.id !== delEmp.dataset.delEmp); saveState(); renderAll(); return; }
+      const delAsset = e.target.closest('[data-del-asset]');
+      if (delAsset) { state.assets = state.assets.filter(x => x.id !== delAsset.dataset.delAsset); saveState(); renderAll(); return; }
+      const delPartner = e.target.closest('[data-del-partner]');
+      if (delPartner) { state.partners = state.partners.filter(x => x.id !== delPartner.dataset.delPartner); saveState(); renderAll(); return; }
+      const delSupplier = e.target.closest('[data-del-supplier]');
+      if (delSupplier) { state.suppliers = state.suppliers.filter(x => x.id !== delSupplier.dataset.delSupplier); saveState(); renderAll(); return; }
+      const delDrawing = e.target.closest('[data-del-drawing]');
+      if (delDrawing) { state.drawings = state.drawings.filter(x => x.id !== delDrawing.dataset.delDrawing); saveState(); renderAll(); return; }
+      const delFiling = e.target.closest('[data-filing-del]');
+      if (delFiling) { state.filings = state.filings.filter(x => x.id !== delFiling.dataset.filingDel); saveState(); renderAll(); return; }
 
-    $$('[data-setting]').forEach(el => el.addEventListener('input', () => {
-      const [root, key] = el.dataset.setting.split('.');
-      state[root][key] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? num(el.value) : el.value;
-      saveState();
-    }));
-    $('#btnClear')?.addEventListener('click', () => { if (!confirm('Clear all transactions?')) return; state = emptyState(); saveState(); renderAll(); });
-    $('#btnDemo')?.addEventListener('click', () => { state = seedState(); saveState(); renderAll(); });
+      const paidInv = e.target.closest('[data-paid-inv]');
+      if (paidInv) { const inv = state.invoices.find(x => x.id === paidInv.dataset.paidInv); if (inv) { inv.paid = true; saveState(); renderAll(); } return; }
+      const paidBill = e.target.closest('[data-paid-bill]');
+      if (paidBill) { const bill = state.bills.find(x => x.id === paidBill.dataset.paidBill); if (bill) { bill.paid = true; saveState(); renderAll(); } return; }
+      const filingPay = e.target.closest('[data-filing-pay]');
+      if (filingPay) { const f = state.filings.find(x => x.id === filingPay.dataset.filingPay); if (f) { f.status = 'paid'; f.paidAt = todayISO(); saveState(); renderAll(); } return; }
+      const filingPrint = e.target.closest('[data-filing-print]');
+      if (filingPrint) {
+        const f = state.filings.find(x => x.id === filingPrint.dataset.filingPrint);
+        if (f) {
+          if (f.type === 'VAT201') printVat201();
+          else if (f.type === 'EMP201') printEmp201();
+          else if (f.type === 'IRP6-1' || f.type === 'IRP6-2') printIRP6();
+          else if (f.type === 'UIF') printUif();
+          else if (f.type === 'COIDA-ROE') printRoe();
+        }
+        return;
+      }
+    });
+
+    // Inline edit (change) for products, employees, partners, suppliers
+    document.addEventListener('change', e => {
+      const pRow = e.target.closest('[data-pid]');
+      if (pRow && e.target.dataset.pfield) {
+        const p = state.products.find(x => x.id === pRow.dataset.pid);
+        if (p) { const field = e.target.dataset.pfield; p[field] = field === 'name' || field === 'sku' ? e.target.value : num(e.target.value); saveState(); renderAll(); }
+        return;
+      }
+      const eRow = e.target.closest('[data-eid]');
+      if (eRow && e.target.dataset.efield) {
+        const emp = state.employees.find(x => x.id === eRow.dataset.eid);
+        if (emp) {
+          const field = e.target.dataset.efield;
+          if (field === 'isDirector') emp[field] = e.target.checked;
+          else if (field === 'gross') emp[field] = num(e.target.value);
+          else emp[field] = e.target.value;
+          saveState(); renderAll();
+        }
+        return;
+      }
+      const partnerRow = e.target.closest('[data-partner-id]');
+      if (partnerRow && e.target.dataset.partnerField) {
+        const p = state.partners.find(x => x.id === partnerRow.dataset.partnerId);
+        if (p) { const field = e.target.dataset.partnerField; p[field] = (field === 'share' || field === 'contribution') ? num(e.target.value) : e.target.value; saveState(); renderAll(); }
+        return;
+      }
+      const supplierRow = e.target.closest('[data-supplier-id]');
+      if (supplierRow && e.target.dataset.supplierField) {
+        const s = state.suppliers.find(x => x.id === supplierRow.dataset.supplierId);
+        if (s) { s[e.target.dataset.supplierField] = e.target.value; saveState(); renderAll(); }
+        return;
+      }
+    });
+
+    // Settings inputs (data-setting)
+    document.addEventListener('change', e => {
+      if (e.target.dataset.setting) {
+        const [root, key] = e.target.dataset.setting.split('.');
+        const obj = state[root];
+        if (obj) {
+          if (e.target.type === 'checkbox') obj[key] = e.target.checked;
+          else obj[key] = e.target.value;
+          saveState();
+          // Re-render so currency / VAT changes propagate
+          if (root === 'company') renderAll();
+        }
+      }
+    });
+
+    // CSV import
     $('#csvFileInput')?.addEventListener('change', handleCsvUpload);
     $('#btnProcessImport')?.addEventListener('click', processImport);
     $('#btnCancelImport')?.addEventListener('click', cancelImport);
+
+    // Profile & audit
     $('#btnUpdateProfile')?.addEventListener('click', updateProfile);
-    $('#btnPasswordReset')?.addEventListener('click', sendPasswordReset);
+    $('#btnResetPassword')?.addEventListener('click', sendPasswordReset);
     $('#btnClearAudit')?.addEventListener('click', clearAuditLog);
+
+    // Print buttons for returns (if present in HTML)
+    $('#btnPrintVat201')?.addEventListener('click', printVat201);
+    $('#btnPrintEmp201')?.addEventListener('click', printEmp201);
+    $('#btnPrintIrp6')?.addEventListener('click', printIRP6);
+    $('#btnPrintUif')?.addEventListener('click', printUif);
+    $('#btnPrintRoe')?.addEventListener('click', printRoe);
     $('#btnPrintPayslips')?.addEventListener('click', printPayslips);
-    $('#btnVatPrint')?.addEventListener('click', printVat201);
-    $('#btnEmpPrint')?.addEventListener('click', printEmp201);
-    $('#btnIrpPrint')?.addEventListener('click', printIRP6);
-    $('#btnUifPrint')?.addEventListener('click', printUif);
-    $('#btnRoePrint')?.addEventListener('click', printRoe);
-
-    // Delegated table edits
-    document.addEventListener('change', e => {
-      const el = e.target, tr = el.closest?.('tr');
-      if (!tr) return;
-      if (el.dataset.pfield) {
-        const p = state.products.find(x => x.id === tr.dataset.pid);
-        if (p) { p[el.dataset.pfield] = el.type === 'number' ? num(el.value) : el.value; saveState(); renderProducts(); }
-      } else if (el.dataset.efield) {
-        const emp = state.employees.find(x => x.id === tr.dataset.eid);
-        if (emp) { emp[el.dataset.efield] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? num(el.value) : el.value; saveState(); renderPayroll(); }
-      } else if (el.dataset.partnerField) {
-        const p = state.partners.find(x => x.id === tr.dataset.partnerId);
-        if (p) { p[el.dataset.partnerField] = el.type === 'number' ? num(el.value) : el.value; saveState(); }
-      } else if (el.dataset.supplierField) {
-        const s = state.suppliers.find(x => x.id === tr.dataset.supplierId);
-        if (s) { s[el.dataset.supplierField] = el.value; saveState(); }
-      }
-    });
-
-    // Delegated deletes & actions
-    document.addEventListener('click', e => {
-      const t = e.target.closest('[data-del-income],[data-del-expense],[data-del-inv],[data-paid-inv],[data-del-quote],[data-del-bill],[data-paid-bill],[data-del-asset],[data-del-product],[data-del-emp],[data-del-partner],[data-del-supplier],[data-del-drawing],[data-filing-pay],[data-filing-del],[data-filing-print]');
-      if (!t) return;
-      const d = t.dataset;
-      if (d.delIncome) { state.incomes = state.incomes.filter(x => x.id !== d.delIncome); saveState(); renderAll(); }
-      if (d.delExpense) { state.expenses = state.expenses.filter(x => x.id !== d.delExpense); saveState(); renderAll(); }
-      if (d.delInv) { state.invoices = state.invoices.filter(x => x.id !== d.delInv); saveState(); renderAll(); }
-      if (d.paidInv) { const x = state.invoices.find(x => x.id === d.paidInv); if (x) { x.paid = true; saveState(); renderAll(); } }
-      if (d.delQuote) { state.quotes = state.quotes.filter(x => x.id !== d.delQuote); saveState(); renderAll(); }
-      if (d.delBill) { state.bills = state.bills.filter(x => x.id !== d.delBill); saveState(); renderAll(); }
-      if (d.paidBill) { const x = state.bills.find(x => x.id === d.paidBill); if (x) { x.paid = true; saveState(); renderAll(); } }
-      if (d.delAsset) { state.assets = state.assets.filter(x => x.id !== d.delAsset); saveState(); renderAll(); }
-      if (d.delProduct) { state.products = state.products.filter(x => x.id !== d.delProduct); saveState(); renderAll(); }
-      if (d.delEmp) { state.employees = state.employees.filter(x => x.id !== d.delEmp); saveState(); renderAll(); }
-      if (d.delPartner) { state.partners = state.partners.filter(x => x.id !== d.delPartner); saveState(); renderAll(); }
-      if (d.delSupplier) { state.suppliers = state.suppliers.filter(x => x.id !== d.delSupplier); saveState(); renderAll(); }
-      if (d.delDrawing) { state.drawings = state.drawings.filter(x => x.id !== d.delDrawing); saveState(); renderAll(); }
-      if (d.filingPay) { const f = state.filings.find(x => x.id === d.filingPay); if (f) { f.status = 'paid'; f.paidAt = todayISO(); saveState(); renderAll(); } }
-      if (d.filingDel) { state.filings = state.filings.filter(x => x.id !== d.filingDel); saveState(); renderAll(); }
-      if (d.filingPrint) {
-        const f = state.filings.find(x => x.id === d.filingPrint);
-        if (f) {
-          printHtml(`<div class="print-doc"><div class="ph"><div><div class="doc-title">${esc(FILING_TYPES[f.type]?.label || f.type)} Filing</div><h1>${esc(state.company.name || '')}</h1></div><div class="meta">Period: ${esc(f.period || '')}<br>Due: ${esc(f.dueDate || '')}<br>Status: ${esc(filingStatus(f))}</div></div><table><tbody><tr><td>Type</td><td>${esc(FILING_TYPES[f.type]?.label || f.type)}</td></tr><tr><td>Amount</td><td class="r">${money(f.amount)}</td></tr><tr><td>Penalty / Interest</td><td class="r">${money(computePenalty(f).total)}</td></tr></tbody></table></div>`);
-        }
-      }
-    });
   }
 
-  /* -------------------- INIT -------------------- */
-  async function init() {
-    try {
-      if ($('#formIncome') && $('#formIncome input[name="date"]')) $('#formIncome input[name="date"]').value = todayISO();
-      if ($('#formExpense') && $('#formExpense input[name="date"]')) $('#formExpense input[name="date"]').value = todayISO();
-      if ($('#formAsset') && $('#formAsset input[name="date"]')) $('#formAsset input[name="date"]').value = todayISO();
-      bindEvents();
-
+  /* -------------------- INITIALISATION -------------------- */
+  function init() {
+    bindEvents();
+    // Boot: try to restore session
+    (async () => {
       const sb = await getSupabase();
-      if (sb) {
-        const { data: { session } } = await sb.auth.getSession();
-        if (session?.user) {
-          currentUser = {
-            id: session.user.id,
-            email: session.user.email,
-            name: session.user.user_metadata?.full_name || session.user.email?.split('@')[0] || 'User'
-          };
-          await loadWorkspace(session.user.id);
-          enterApp();
-          if (new URLSearchParams(window.location.search).get('payment') === 'success') {
-            alert('Payment received! Your subscription will be activated shortly.');
-          }
-          return;
-        }
+      if (!sb) return;
+      const { data: { session } } = await sb.auth.getSession();
+      if (session?.user) {
+        currentUser = {
+          id: session.user.id,
+          email: session.user.email,
+          name: session.user.user_metadata?.full_name || session.user.email?.split('@')[0]
+        };
+        await loadWorkspace(session.user.id);
+        enterApp();
       }
-      showLanding();
-    } catch (err) {
-      console.error('[init] failed:', err);
-      showLanding();
-    }
+    })();
   }
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-  else init();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+
 })();
