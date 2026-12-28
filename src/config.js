@@ -19,9 +19,6 @@ export const supabase = _supabaseClient;
 // Yoco Checkout is created securely via Supabase Edge Function (recommended)
 export const YOCO_CHECKOUT_ENDPOINT = `${SUPABASE_URL}/functions/v1/yoco-create-checkout`;
 
-// Only used if you explicitly want a static Yoco Payment Page instead of Checkout API
-export const YOCO_PAYMENT_LINK = '';
-
 export const PAYMENT_VERIFY_ENDPOINT = 'https://maqcalckhcancgbwqzhh.supabase.co/functions/v1/yoco-create-checkout';
 
 export const INVITE_MAIL_ENDPOINT = 'https://script.google.com/macros/s/AKfycbwMtKCdlYLyQWoZ416BYoc6eVRxCLSqFtMLcxEvyimDbPxoFMGAUsKiVmmzYFyMDOfndw/exec';
