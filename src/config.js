@@ -13,7 +13,7 @@ export const NB = '\u00A0';
 export const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 // Yoco payment configuration
-export const YOCO_PAYMENT_LINK = `${SUPABASE_URL}/functions/v1/yoco-create-checkout`;
+export const YOCO_PAYMENT_LINK = 'https://maqcalckhcancgbwqzhh.supabase.co/functions/v1/yoco-create-checkout';
 
 // Optional endpoint to verify a payment reference or receive webhook.
 // Leave blank if you use the Supabase Edge Function webhook (recommended).
